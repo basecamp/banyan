@@ -375,11 +375,11 @@ func (p *plan) weigh(r *red) {
 // test is how far the fair test of the pull request that prefix s adds has got: the builds,
 // in order, of its prefix that failed, of the prefix below that passed in the next round, and
 // of its own that failed in the round after that. A round is pushed only once CI has begun
-// every build of the round before, so each began after the last, and a trunk or a CI that
-// was broken for a while and failed both would have failed the pass between them. A test
-// that is not whole counts only if it ends at the newest round, where it can still go on.
-// No test reaches back past the round at which the rounds started over, nor across a round
-// number that was skipped.
+// every build of the round before, whether that build counts or not, so each began after the
+// last, and a trunk or a CI that was broken for a while and failed both would have failed the
+// pass between them. A test that is not whole counts only if it ends at the newest round,
+// where it can still go on. No test reaches back past the round at which the rounds started
+// over, nor across a round number that was skipped.
 // With hope, a build still running counts as the verdict the test wants of it.
 func (r *red) test(s int, hope bool) (t []Build) {
 	for n := r.over + 1; n <= r.last && len(t) < 3; n++ {
@@ -546,10 +546,10 @@ func (p *plan) rounds() {
 		// three rounds, so no more than three are begun past the last round read: until
 		// that one has reported whole, what its half says restarts no test.
 		test := span == 1 || (whole && span <= max(p.c.Slots, 2))
-		begun := !slices.ContainsFunc(r.rounds[r.last], func(b Build) bool { return !b.begun() })
+		begun := !slices.ContainsFunc(r.builds, func(b Build) bool { return b.Round > 0 && b.Round == r.last && !b.begun() })
 		var points []int
 		switch {
-		case r.passed, (r.tip || r.void) && p.w.Now.Sub(r.pushed) < p.c.Recheck, r.running && (r.flake || r.tip || !test || !begun || r.last >= r.read+3):
+		case r.passed, !begun, (r.tip || r.void) && p.w.Now.Sub(r.pushed) < p.c.Recheck, r.running && (r.flake || r.tip || !test || r.last >= r.read+3):
 			continue
 		case r.flake:
 			// The probes passed on the red tree itself, so a whole build of it decides.

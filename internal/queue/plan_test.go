@@ -1217,57 +1217,204 @@ func TestAProbeThatSaysNothingOfWhatItRanIsNotOneAskedToRunNothing(t *testing.T)
 // passing is a CI where every build passes.
 func passing(Build) []string { return nil }
 
-// #1 is innocent, and CI is out. Its candidate failed on linux, and so did round 1's probe of
-// #1. Round 2's probe, of the trunk alone, waits for CI to begin it when the candidate fails on
-// mac too, and round 3's, of #1 on both, begins and fails in the outage. CI recovers, round 2
-// begins and passes, and mac, retried, passes, so the candidate's list is linux alone again.
-// Read so, rounds 1, 2 and 3 failed, passed and failed, though round 3 began before round 2:
-// round 3 ran another list, so they are no fair test. Nobody leaves: round 4 probes #1 on
-// linux, its pass reads as a flake, and the whole build of #1's tree that decides passes.
-func TestRoundsBegunOutOfOrderAreNoFairTestWhenTheListShrinksBack(t *testing.T) {
+// #1 is innocent, and CI is out: whatever it begins fails on linux and mac. Its candidate
+// failed on linux, and so did round 1's probe of #1. Round 2's probe, of the trunk alone, waits
+// for CI to begin it when the candidate fails on mac too, and probes stay on or are turned off.
+// Round 2 says nothing of the longer list, but it is still the round before, so no round goes
+// out in the outage. CI recovers, round 2 begins and passes, and mac, retried, passes, so the
+// candidate's list is linux alone again. The tick after pushes round 3 on what that list says:
+// #1 on linux, then whole on its pass, or whole at once where probes are off. Nobody leaves,
+// #1 lands, and the queue is empty.
+func TestNoRoundGoesOutBeforeTheRoundBeforeBeginsThoughItDoesNotCount(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		probes bool
+		want   string
+	}{
+		{"probes stay on", true, "[[] [1:linux] [1:whole] []]"},
+		{"probes off before round 3", false, "[[] [1:whole] [] []]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTicks(t, 1)
+			s.tick()
+			c := s.candidate(1)
+			s.fail(c.SHA, "linux")
+			jobs := []string{"linux", "mac"}
+			one := evidence(s.tick())
+			s.fail(one[0].SHA, "linux")
+			s.held = true
+			two := evidence(s.tick())
+			s.held = false
+			if len(two) != 1 || len(two[0].Chain) != 0 {
+				t.Fatalf("round 2 pushed %+v, want the trunk alone", two)
+			}
+			s.fail(c.SHA, "linux", "mac")
+			s.c.Probes = tc.probes
+			var ticks [][]string
+			acts := s.tick()
+			ticks = append(ticks, pushedRound(acts, c.SHA, jobs...))
+			for _, b := range evidence(acts) {
+				s.fail(b.SHA, "linux", "mac")
+			}
+			s.begin(two[0].SHA)
+			s.ci(c.SHA, passing)
+			s.fail(c.SHA, "linux")
+			for range 20 {
+				ticks = append(ticks, pushedRound(s.tick(), c.SHA, jobs...))
+				s.ci(c.SHA, passing)
+			}
+			if got := fmt.Sprint(ticks[:4]); got != tc.want {
+				t.Errorf("the tick in the outage and the three after it pushed %s, want %s", got, tc.want)
+			}
+			if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[1] []" {
+				t.Errorf("landed %v and ejected %v, where #1 lands", landed, ejected)
+			}
+			if len(s.w.PRs) > 0 || len(s.w.Builds) > 0 {
+				t.Errorf("the queue still holds %d pull requests and %d builds", len(s.w.PRs), len(s.w.Builds))
+			}
+		})
+	}
+}
+
+// #1 is innocent. Its candidate failed on linux, and round 1 probes #1 on linux. The candidate
+// fails on mac too, and round 2 probes #1 on both, waiting for CI to begin it. Mac, retried,
+// passes, and round 1 passes: a flake, by the list that stands, which a whole build of #1's tree
+// decides. Round 2 says nothing of linux alone, but it is the round before, so the whole build
+// waits for CI to begin it and goes out on the tick after. #1 lands, and the queue is empty.
+func TestAWholeBuildOnAFlakeWaitsForTheRoundBeforeToBegin(t *testing.T) {
 	s := newTicks(t, 1)
 	s.tick()
 	c := s.candidate(1)
 	s.fail(c.SHA, "linux")
 	jobs := []string{"linux", "mac"}
-	var rounds []string
-	round := func() Build {
-		t.Helper()
-		acts := s.tick()
-		rounds = append(rounds, pushedRound(acts, c.SHA, jobs...)...)
-		builds := evidence(acts)
-		if len(builds) != 1 {
-			t.Fatalf("the round pushed %d builds, want one: %v", len(builds), rounds)
-		}
-		return builds[0]
-	}
-	one := round()
-	s.fail(one.SHA, "linux")
-	s.held = true
-	two := round()
-	s.held = false
+	ticks := [][]string{pushedRound(s.tick(), c.SHA, jobs...)}
 	s.fail(c.SHA, "linux", "mac")
-	three := round()
-	s.fail(three.SHA, "linux", "mac")
-	s.begin(two.SHA)
-	s.ci(c.SHA, passing)
+	s.held = true
+	acts := s.tick()
+	s.held = false
+	ticks = append(ticks, pushedRound(acts, c.SHA, jobs...))
+	two := evidence(acts)
+	if len(two) != 1 {
+		t.Fatalf("round 2 pushed %d builds, want one", len(two))
+	}
 	s.fail(c.SHA, "linux")
-	if want := "[1:linux 0:linux 1:linux,mac]"; fmt.Sprint(rounds) != want {
-		t.Fatalf("rounds 1 to 3 pushed %v, want %s", rounds, want)
+	for i := range 20 {
+		s.ci(two[0].SHA, passing)
+		if i == 2 {
+			s.begin(two[0].SHA)
+		}
+		ticks = append(ticks, pushedRound(s.tick(), c.SHA, jobs...))
 	}
-	var after []string
-	for range 20 {
-		after = append(after, pushedRound(s.tick(), c.SHA, jobs...)...)
-		s.ci(c.SHA, passing)
-	}
-	if want := "[1:linux 1:whole]"; fmt.Sprint(after) != want {
-		t.Errorf("the rounds after pushed %v, want %s: #1 probed on linux, then built whole on its pass", after, want)
+	if want := "[[1:linux] [1:linux,mac] [] [] [1:whole] [] []]"; fmt.Sprint(ticks[:7]) != want {
+		t.Errorf("the ticks pushed %v, want %s", ticks[:7], want)
 	}
 	if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[1] []" {
 		t.Errorf("landed %v and ejected %v, where #1 lands", landed, ejected)
 	}
-	if bad := s.differ(jobs...); len(bad) > 0 {
-		t.Errorf("ejected on %v, whose builds ran different jobs", bad)
+	if len(s.w.PRs) > 0 || len(s.w.Builds) > 0 {
+		t.Errorf("the queue still holds %d pull requests and %d builds", len(s.w.PRs), len(s.w.Builds))
+	}
+}
+
+// #1 breaks mac. Its candidate failed on linux, and a round waits for CI to begin it when the
+// candidate fails on mac too, and then on windows. No round goes out until CI begins it, and the
+// tick after it does pushes one on all three. Where round 1, on linux, has begun and round 2, on
+// both, waits, the candidate's list is linux again: round 1 counts and runs, and round 3 waits
+// for round 2 all the same, then probes #1 on linux, as round 2 gives no test a build. #1
+// leaves, and the queue is empty.
+func TestAListThatGrowsPastARoundNotBegunWaitsForIt(t *testing.T) {
+	jobs := []string{"linux", "mac", "windows"}
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"nothing running", "[[1:linux] [] [] [1:linux,mac,windows]]"},
+		{"round 1 running", "[[1:linux] [1:linux,mac] [] [] [1:linux]]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTicks(t, 1)
+			s.tick()
+			c := s.candidate(1)
+			s.fail(c.SHA, "linux")
+			running := tc.name == "round 1 running"
+			s.held = !running
+			acts := s.tick()
+			s.held = false
+			ticks := [][]string{pushedRound(acts, c.SHA, jobs...)}
+			waiting := evidence(acts)
+			s.fail(c.SHA, "linux", "mac")
+			if running {
+				s.held = true
+				acts = s.tick()
+				s.held = false
+				ticks = append(ticks, pushedRound(acts, c.SHA, jobs...))
+				waiting = evidence(acts)
+				s.fail(c.SHA, "linux")
+			}
+			ticks = append(ticks, pushedRound(s.tick(), c.SHA, jobs...))
+			if !running {
+				s.fail(c.SHA, "linux", "mac", "windows")
+			}
+			ticks = append(ticks, pushedRound(s.tick(), c.SHA, jobs...))
+			for _, b := range waiting {
+				s.begin(b.SHA)
+			}
+			ticks = append(ticks, pushedRound(s.tick(), c.SHA, jobs...))
+			if fmt.Sprint(ticks) != tc.want {
+				t.Errorf("the ticks pushed %v, want %s", ticks, tc.want)
+			}
+			for range 40 {
+				s.ci(c.SHA, breaks(1, "mac"))
+				s.tick()
+			}
+			if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[] [1]" {
+				t.Errorf("landed %v and ejected %v, where #1 leaves", landed, ejected)
+			}
+			if len(s.w.PRs) > 0 || len(s.w.Builds) > 0 {
+				t.Errorf("the queue still holds %d pull requests and %d builds", len(s.w.PRs), len(s.w.Builds))
+			}
+		})
+	}
+}
+
+// #1 breaks mac. Its candidate failed on linux, and round 1, a probe of #1 on linux, waits for
+// CI to begin it when the candidate fails on mac too. CI never does. Once it has outlived the
+// timeout the rounds go on, as they do past a lost build that counts: the next is round 3, on
+// both, and no test reaches across round 2. #1 leaves, and the queue is empty.
+func TestARoundNotBegunThatDoesNotCountIsLostAtTheTimeout(t *testing.T) {
+	s := newTicks(t, 1)
+	s.tick()
+	c := s.candidate(1)
+	s.fail(c.SHA, "linux")
+	s.held = true
+	first := evidence(s.tick())
+	s.held = false
+	if len(first) != 1 {
+		t.Fatalf("round 1 pushed %d builds, want one", len(first))
+	}
+	s.fail(c.SHA, "linux", "mac")
+	waited := 0
+	var next []Build
+	for next == nil && waited < 120 {
+		if next = evidence(s.tick()); next == nil {
+			waited++
+		}
+	}
+	if late := s.w.Now.Sub(first[0].Pushed); len(next) != 1 || next[0].Round != 3 || late <= s.c.Timeout || late > s.c.Timeout+time.Minute {
+		t.Fatalf("after %v, %d ticks with no push, pushed %+v, want round 3 once round 1 outlived the timeout", late, waited, next)
+	}
+	if got := fmt.Sprint(next[0].Runs); got != "[linux mac]" {
+		t.Errorf("round 3 runs %s, want [linux mac]", got)
+	}
+	for range 40 {
+		s.ci(first[0].SHA, breaks(1, "mac"))
+		s.tick()
+	}
+	if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[] [1]" {
+		t.Errorf("landed %v and ejected %v, where #1 leaves", landed, ejected)
+	}
+	if len(s.w.PRs) > 0 {
+		t.Errorf("the queue still holds %v", s.w.PRs)
 	}
 }
 
