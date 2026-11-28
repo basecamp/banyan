@@ -316,6 +316,13 @@ func (p *plan) weigh(r *red) {
 		if b.Round == 0 && b.Verdict == Failure {
 			r.sha, r.failed = b.SHA, b.Failed
 		}
+	}
+	for _, b := range r.builds {
+		// A probe pushed before more of the red's jobs had failed says nothing of it, and the
+		// next round, pushed with every one, is what the red is judged on.
+		if p.c.Probes && b.Round > 0 && !b.covers(r.failed) {
+			b.Verdict, b.blind = Error, true
+		}
 		if b.Round > 0 && b.Pushed.After(r.pushed) {
 			r.pushed = b.Pushed
 		}
@@ -332,7 +339,7 @@ func (p *plan) weigh(r *red) {
 				r.running = true
 				return
 			case b.Verdict == Error:
-				r.void = true
+				r.void = r.void || !b.blind
 			case b.Verdict == Success:
 				g = max(g, j)
 			}
@@ -593,6 +600,8 @@ func (p *plan) evidence(r *red, j int, whole bool) Build {
 	}
 	if whole {
 		b.Kind, red = Check, ""
+	} else {
+		b.Runs = append([]string{}, r.failed...)
 	}
 	b.SHA = p.fresh(func(n int) SHA { return p.w.Repo.Mark(parent, note(b.Kind, b.Round, r.of, red, r.failed, n)) })
 	return b

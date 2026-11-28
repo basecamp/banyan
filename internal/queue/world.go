@@ -4,7 +4,10 @@
 // the same world always gives the same actions, and a recorded world replays exactly.
 package queue
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // SHA names a commit.
 type SHA = string
@@ -79,6 +82,10 @@ type Build struct {
 	// Failed names the contexts that failed on the commit beside its verdict's own: the jobs
 	// of its build, where the repository's CI reports each as a context.
 	Failed []string
+	// Runs names the contexts a probe was asked to run, as its commit says. Nil is a probe
+	// that says nothing of them, as one recorded before probes named them, and is taken to
+	// run every one; empty is a probe asked to run none.
+	Runs []string `json:",omitzero"`
 	// Pushed is the time of the queue's latest status on this commit.
 	Pushed time.Time
 	// Started is when CI began running the build: zero until it has, and always zero where
@@ -86,6 +93,15 @@ type Build struct {
 	Started time.Time
 	// late marks a build read as lost for outliving the timeout with no verdict of its own.
 	late bool
+	// blind marks a probe read as giving no verdict for running fewer contexts than its red
+	// candidate has failed on.
+	blind bool
+}
+
+// covers says the build ran every context in failed: a whole build does, and so does a probe
+// that does not say what it ran.
+func (b Build) covers(failed []string) bool {
+	return b.Kind != Probe || b.Runs == nil || !slices.ContainsFunc(failed, func(f string) bool { return !slices.Contains(b.Runs, f) })
 }
 
 // Tests is the prefix whose tree this build has.

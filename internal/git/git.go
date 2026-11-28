@@ -52,6 +52,7 @@ type commit struct {
 	merges   int    // the pull request it merges, by its last line
 	trailer  bool   // an older release wrote the number as a Banyan-Merges trailer instead
 	trailers map[string]string
+	probes   []string // the contexts its Banyan-Probe-Failed trailers name, in order
 }
 
 func (r *Repo) git(args ...string) (string, error) { return r.run("", "", args...) }
@@ -152,6 +153,9 @@ func (r *Repo) read(sha string) (commit, error) {
 	for _, l := range own {
 		if k, v, ok := strings.Cut(l, ": "); ok && strings.HasPrefix(k, "Banyan-") {
 			c.trailers[k] = v
+			if k == "Banyan-Probe-Failed" {
+				c.probes = append(c.probes, v)
+			}
 		}
 	}
 	if n, err := strconv.Atoi(c.trailers["Banyan-Merges"]); err == nil && c.merges == 0 {
@@ -294,7 +298,7 @@ func (r *Repo) build(sha, trunk queue.SHA) (queue.Build, error) {
 	at := sha
 	switch {
 	case top.trailers["Banyan-Probe-Of"] != "":
-		b.Kind, at = queue.Probe, top.parents[0]
+		b.Kind, b.Runs, at = queue.Probe, append([]string{}, top.probes...), top.parents[0]
 	case top.trailers["Banyan-Check"] != "":
 		b.Kind, at = queue.Check, top.parents[0]
 	case top.trailers["Banyan-Try"] != "" && top.merges > 0 && len(top.parents) == 2:

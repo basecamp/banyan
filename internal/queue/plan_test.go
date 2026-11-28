@@ -724,3 +724,447 @@ func TestKeepZeroAddsNothingToARecording(t *testing.T) {
 		t.Fatalf("zero config JSON = %s, want %s", c, want)
 	}
 }
+
+// ticks is a queue played tick by tick: each world is the last one with the planner's own
+// pushes, deletes, landings and ejections applied, and whatever CI said since. Its git
+// remembers what was pushed, so a build begun again is a new commit.
+type ticks struct {
+	t    *testing.T
+	w    World
+	c    Config
+	seen map[SHA]bool
+	acts [][]Action
+}
+
+func (s *ticks) Merge(parent SHA, pr PR, note string) (SHA, bool) {
+	return commits{}.Merge(parent, pr, note)
+}
+func (s *ticks) Mark(parent SHA, note string) SHA { return commits{}.Mark(parent, note) }
+func (s *ticks) Seen(sha SHA) bool                { return s.seen[sha] }
+
+var probing = Config{Slots: 2, MaxBatch: 3, Probes: true, Timeout: 90 * time.Minute, Recheck: 10 * time.Minute}
+
+func newTicks(t *testing.T, numbers ...int) *ticks {
+	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	s := &ticks{t: t, c: probing, seen: map[SHA]bool{}}
+	s.w = World{Now: now, Trunk: "trunk", Repo: s, PRs: queuedAt(now.Add(-time.Hour), numbers...)}
+	return s
+}
+
+// tick plans the world a minute on, and applies what the plan says. CI begins every build
+// it is pushed at once.
+func (s *ticks) tick() []Action {
+	s.w.Now = s.w.Now.Add(time.Minute)
+	acts := Plan(s.w, s.c)
+	for _, a := range acts {
+		switch a.Do {
+		case "push":
+			b := a.Build
+			b.Started = s.w.Now
+			s.seen[b.SHA] = true
+			s.w.Builds = append(s.w.Builds, b)
+		case "delete":
+			s.w.Builds = slices.DeleteFunc(s.w.Builds, func(b Build) bool { return b.SHA == a.SHA })
+		case "land":
+			s.w.Trunk = a.SHA
+			s.w.Builds = slices.DeleteFunc(s.w.Builds, func(b Build) bool { return b.SHA == a.SHA })
+			s.w.PRs = slices.DeleteFunc(s.w.PRs, func(pr PR) bool {
+				return slices.ContainsFunc(a.Members, func(m Member) bool { return m.Number == pr.Number })
+			})
+		case "eject":
+			s.w.PRs = slices.DeleteFunc(s.w.PRs, func(pr PR) bool { return pr.Number == a.PR })
+		}
+	}
+	s.acts = append(s.acts, acts)
+	return acts
+}
+
+// candidate is the first candidate of the pull requests named that stands.
+func (s *ticks) candidate(numbers ...int) Build {
+	s.t.Helper()
+	for _, b := range s.w.Builds {
+		if b.Kind == Candidate && b.Round == 0 && fmt.Sprint(chainNumbers(b.Chain)) == fmt.Sprint(numbers) {
+			return b
+		}
+	}
+	s.t.Fatalf("no candidate of %v stands: %+v", numbers, s.w.Builds)
+	return Build{}
+}
+
+// fail says the build failed on the jobs named, as CI reads it now.
+func (s *ticks) fail(sha SHA, jobs ...string) {
+	for i, b := range s.w.Builds {
+		if b.SHA == sha {
+			s.w.Builds[i].Verdict, s.w.Builds[i].Failed = Failure, jobs
+		}
+	}
+}
+
+// ci reports on every build still running but the one named: it fails a build on the jobs
+// fails names for it, and passes it where they are none.
+func (s *ticks) ci(except SHA, fails func(Build) []string) {
+	for i, b := range s.w.Builds {
+		if b.SHA == except || b.Verdict != Pending {
+			continue
+		}
+		s.w.Builds[i].Verdict, s.w.Builds[i].Failed = Success, nil
+		if jobs := fails(b); len(jobs) > 0 {
+			s.w.Builds[i].Verdict, s.w.Builds[i].Failed = Failure, jobs
+		}
+	}
+}
+
+func chainNumbers(chain []Member) (ns []int) {
+	for _, m := range chain {
+		ns = append(ns, m.Number)
+	}
+	return ns
+}
+
+// ran says CI ran job on the build, by what its commit says: a whole build runs every job,
+// and a probe the jobs its note names.
+func ran(b Build, job string) bool {
+	return b.Kind != Probe || strings.Contains(b.SHA, "Banyan-Probe-Failed: "+job)
+}
+
+// breaks fails a build that holds the culprit on job, where it ran it.
+func breaks(culprit int, job string) func(Build) []string {
+	return func(b Build) []string {
+		if slices.ContainsFunc(b.Chain, func(m Member) bool { return m.Number == culprit }) && ran(b, job) {
+			return []string{job}
+		}
+		return nil
+	}
+}
+
+func (s *ticks) outcome() (landed []int, ejected []int) {
+	for _, acts := range s.acts {
+		for _, a := range acts {
+			switch a.Do {
+			case "land":
+				landed = append(landed, chainNumbers(a.Members)...)
+			case "eject":
+				ejected = append(ejected, a.PR)
+			}
+		}
+	}
+	slices.Sort(landed)
+	return landed, ejected
+}
+
+// pushed is every build the queue pushed, by its SHA.
+func (s *ticks) pushed() map[SHA]Build {
+	builds := map[SHA]Build{}
+	for _, acts := range s.acts {
+		for _, a := range acts {
+			if a.Do == "push" {
+				builds[a.Build.SHA] = a.Build
+			}
+		}
+	}
+	return builds
+}
+
+// fewer is the evidence of each ejection whose pass without the pull request ran fewer of
+// the jobs than the failure with it after.
+func (s *ticks) fewer(jobs ...string) (bad [][]SHA) {
+	builds := s.pushed()
+	for _, acts := range s.acts {
+		for _, a := range acts {
+			if a.Do != "eject" {
+				continue
+			}
+			pass, after := builds[a.Evidence[0]], builds[a.Evidence[2]]
+			if slices.ContainsFunc(jobs, func(j string) bool { return ran(after, j) && !ran(pass, j) }) {
+				bad = append(bad, a.Evidence)
+			}
+		}
+	}
+	return bad
+}
+
+// pushedRound is the prefixes of the red candidate's round pushed on the tick, with the jobs each
+// probe among them ran, as "1:linux,mac" and a whole build as "1:whole".
+func pushedRound(acts []Action, of SHA, jobs ...string) (out []string) {
+	for _, a := range acts {
+		if a.Do != "push" || a.Build.Round == 0 || a.Build.Of != of {
+			continue
+		}
+		var ran []string
+		for _, j := range jobs {
+			if strings.Contains(a.Build.SHA, "Banyan-Probe-Failed: "+j) {
+				ran = append(ran, j)
+			}
+		}
+		if a.Build.Kind != Probe {
+			ran = []string{"whole"}
+		}
+		out = append(out, fmt.Sprintf("%d:%s", len(a.Build.Chain), strings.Join(ran, ",")))
+	}
+	return out
+}
+
+// #1 breaks mac. The candidate of #1 and #2 reads failed on linux, a flake, and two ticks later
+// on linux and mac. Its first probes ran linux alone, and a pass among them says nothing of a
+// failure on mac. Where linux flakes once more on #2's first probe, #2's test would read: #1
+// and #2 failed on linux, #1 alone passed running linux alone, and #1 and #2 failed again on
+// mac. It is not read so, and only #1 leaves, as it does where linux does not flake again.
+func TestAPassThatRanFewerJobsThanTheRedFailedOnBlamesNobody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		flakes int
+	}{
+		{"linux flakes once more", 1},
+		{"linux does not flake again", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTicks(t, 1, 2)
+			s.c.MaxBatch = 2
+			s.tick()
+			c := s.candidate(1, 2)
+			s.fail(c.SHA, "linux")
+			flakes := tc.flakes
+			for i := 1; i < 30; i++ {
+				s.tick()
+				if i == 3 {
+					s.fail(c.SHA, "linux", "mac")
+				}
+				s.ci(c.SHA, func(b Build) []string {
+					if b.Kind == Probe && len(b.Chain) == 2 && flakes > 0 && !ran(b, "mac") {
+						flakes--
+						return []string{"linux"}
+					}
+					return breaks(1, "mac")(b)
+				})
+			}
+			if flakes > 0 {
+				t.Fatalf("linux flaked %d times fewer than the case says", flakes)
+			}
+			if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[2] [1]" {
+				t.Errorf("landed %v and ejected %v, where #2 lands and only #1 leaves", landed, ejected)
+			}
+			if bad := s.fewer("linux", "mac"); len(bad) > 0 {
+				t.Errorf("ejected on %v, where the pass without it ran fewer jobs than the failure after it", bad)
+			}
+		})
+	}
+}
+
+// #1 of three breaks mac. The candidate reads failed on linux, and its first round of probes,
+// running linux alone, all pass. By the tick that reads them the candidate has failed on mac
+// too, so they clear nobody: the round that tick pushes spans every suspect again, the trunk
+// alone included, rather than putting #3 to a test on their pass. #1 leaves on probes that ran
+// both, and #2 and #3 land.
+func TestAPassThatRanFewerJobsClearsNothing(t *testing.T) {
+	s := newTicks(t, 1, 2, 3)
+	s.tick()
+	c := s.candidate(1, 2, 3)
+	s.fail(c.SHA, "linux")
+	var grown []string
+	for i := 1; i < 40; i++ {
+		acts := s.tick()
+		if i == 2 {
+			grown = pushedRound(acts, c.SHA, "linux", "mac")
+		}
+		if i == 1 {
+			s.fail(c.SHA, "linux", "mac")
+		}
+		s.ci(c.SHA, breaks(1, "mac"))
+	}
+	if want := "[1:linux,mac 2:linux,mac 0:linux,mac]"; fmt.Sprint(grown) != want {
+		t.Errorf("the tick that read the mac failure pushed %v, want %s", grown, want)
+	}
+	if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[2 3] [1]" {
+		t.Errorf("landed %v and ejected %v, where #2 and #3 land and #1 leaves", landed, ejected)
+	}
+	if bad := s.fewer("linux", "mac"); len(bad) > 0 {
+		t.Errorf("ejected on %v, where the pass without it ran fewer jobs than the failure after it", bad)
+	}
+}
+
+// #1 breaks mac, and its candidate reads failed on linux. A probe of #1's tree, running linux
+// alone, passes, and by the tick that reads it the candidate has failed on mac too. That pass
+// is no reading of a flake, so no whole build of the red tree is pushed: the next probe runs
+// both, fails, and #1 leaves.
+func TestProbesThatPassedRunningFewerJobsAreNoFlake(t *testing.T) {
+	s := newTicks(t, 1)
+	s.tick()
+	c := s.candidate(1)
+	s.fail(c.SHA, "linux")
+	var grown []string
+	for i := 1; i < 20; i++ {
+		acts := s.tick()
+		if i == 2 {
+			grown = pushedRound(acts, c.SHA, "linux", "mac")
+		}
+		s.ci(c.SHA, breaks(1, "mac"))
+		if i == 1 {
+			s.fail(c.SHA, "linux", "mac")
+		}
+	}
+	if fmt.Sprint(grown) != "[1:linux,mac]" {
+		t.Errorf("the tick that read the mac failure pushed %v, where #1's tree is probed on both", grown)
+	}
+	for _, b := range s.pushed() {
+		if b.Kind == Check {
+			t.Errorf("pushed a whole build of %v in round %d, where no probe that ran mac passed", chainNumbers(b.Chain), b.Round)
+		}
+	}
+	if _, ejected := s.outcome(); fmt.Sprint(ejected) != "[1]" {
+		t.Errorf("ejected %v, where #1 leaves", ejected)
+	}
+}
+
+// #2 of three breaks windows. The candidate reads failed on linux, then on mac too, then on
+// windows too, and each tick that reads the longer list pushes a round that runs all of it.
+// #2 leaves, #1 and #3 land, and the queue is empty.
+func TestAListThatGrowsTwiceIsJudgedOnTheLast(t *testing.T) {
+	s := newTicks(t, 1, 2, 3)
+	s.tick()
+	c := s.candidate(1, 2, 3)
+	s.fail(c.SHA, "linux")
+	jobs := []string{"linux", "mac", "windows"}
+	grows := map[int][]string{1: jobs[:2], 3: jobs}
+	for i := 1; i < 60; i++ {
+		acts := s.tick()
+		if read := grows[i-1]; read != nil {
+			want := strings.Join(read, ",")
+			pushed := pushedRound(acts, c.SHA, jobs...)
+			if len(pushed) == 0 || slices.ContainsFunc(pushed, func(p string) bool { return !strings.HasSuffix(p, ":"+want) }) {
+				t.Errorf("the tick that read the failure on %s pushed %v, where each probe runs all of it", want, pushed)
+			}
+		}
+		if read := grows[i]; read != nil {
+			s.fail(c.SHA, read...)
+		}
+		s.ci(c.SHA, breaks(2, "windows"))
+	}
+	if landed, ejected := s.outcome(); fmt.Sprint(landed, ejected) != "[1 3] [2]" {
+		t.Errorf("landed %v and ejected %v, where #1 and #3 land and #2 leaves", landed, ejected)
+	}
+	if len(s.w.PRs) > 0 || len(s.w.Builds) > 0 {
+		t.Errorf("the queue still holds %v and builds %+v", s.w.PRs, s.w.Builds)
+	}
+	if bad := s.fewer(jobs...); len(bad) > 0 {
+		t.Errorf("ejected on %v, where the pass without it ran fewer jobs than the failure after it", bad)
+	}
+}
+
+// #1 breaks mac, and its candidate reads failed on linux. Two rounds of #1's test are out,
+// running linux alone, when the candidate fails on mac too. The tick that reads it pushes the
+// next round at once, running both, without waiting for them, as it does where three are out
+// and the rounds have gone as far past the last one read as they may. When they report, #1's
+// tree passing on linux alone among them, none is read: no whole build of the red tree is
+// pushed on that pass, and #1 leaves on builds pushed since.
+func TestRoundsOutWhenTheListGrowsAreNotRead(t *testing.T) {
+	for _, rounds := range []int{2, 3} {
+		t.Run(fmt.Sprint(rounds, " out"), func(t *testing.T) {
+			s := newTicks(t, 1)
+			s.tick()
+			c := s.candidate(1)
+			s.fail(c.SHA, "linux")
+			for range rounds {
+				s.tick()
+			}
+			out := map[SHA]bool{}
+			for _, b := range s.w.Builds {
+				if b.Round > 0 {
+					out[b.SHA] = true
+				}
+			}
+			if len(out) != rounds {
+				t.Fatalf("%d rounds' builds are out, want %d: %+v", len(out), rounds, s.w.Builds)
+			}
+			s.fail(c.SHA, "linux", "mac")
+			if pushed := pushedRound(s.tick(), c.SHA, "linux", "mac"); fmt.Sprint(pushed) != "[1:linux,mac]" {
+				t.Errorf("the tick that read the mac failure pushed %v, where #1's test begins again at once on both", pushed)
+			}
+			for range 20 {
+				s.ci(c.SHA, breaks(1, "mac"))
+				s.tick()
+			}
+			for _, b := range s.pushed() {
+				if b.Kind == Check {
+					t.Errorf("pushed a whole build of %v in round %d, on a pass that ran linux alone", chainNumbers(b.Chain), b.Round)
+				}
+			}
+			for _, acts := range s.acts {
+				for _, a := range acts {
+					if a.Do == "eject" && slices.ContainsFunc(a.Evidence, func(sha SHA) bool { return out[sha] }) {
+						t.Errorf("ejected #%d on %v, which holds a round pushed before the list grew", a.PR, a.Evidence)
+					}
+				}
+			}
+			if _, ejected := s.outcome(); fmt.Sprint(ejected) != "[1]" {
+				t.Errorf("ejected %v, where #1 leaves", ejected)
+			}
+		})
+	}
+}
+
+// #1's candidate failed on linux, and a probe of its tree passed. Where the probe was recorded
+// before probes said what they ran, it is taken to have run linux, as it was: the pass reads
+// as a flake and a whole build of the tree decides. Where it was asked to run nothing, as one
+// pushed while the candidate had named no job, it says nothing of linux, and #1's tree is
+// probed again; of a candidate that still names no job it says all there is, as before. Each
+// holds through a recording's JSON. Where probes are off, what a probe ran changes nothing:
+// one of the trunk alone that failed still says the trunk is red.
+func TestAProbeThatSaysNothingOfWhatItRanIsNotOneAskedToRunNothing(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	one := []Member{member(1, "m1")}
+	plan := func(c Config, failed, runs []string, probed []Member, v Verdict) (pushed, decoded []string) {
+		w := World{Now: now.Add(time.Hour), Trunk: "trunk", PRs: queuedAt(now, 1),
+			Builds: []Build{
+				{SHA: "m1", Base: "trunk", Chain: one, Verdict: Failure, Failed: failed, Pushed: now, Started: now},
+				{SHA: "p1", Kind: Probe, Base: "trunk", Chain: probed, Round: 1, Of: "m1", Verdict: v, Runs: runs, Pushed: now, Started: now},
+			}}
+		data, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read World
+		if err := json.Unmarshal(data, &read); err != nil {
+			t.Fatal(err)
+		}
+		read.Repo = commits{}
+		for _, a := range Plan(read, c) {
+			switch a.Do {
+			case "push":
+				pushed = append(pushed, fmt.Sprintf("kind %d of %d", a.Build.Kind, len(a.Build.Chain)))
+			case "note":
+				if !c.Probes {
+					pushed = append(pushed, a.Text)
+				}
+			}
+		}
+		return pushed, read.Builds[1].Runs
+	}
+	linux := []string{"linux"}
+	absent, runs := plan(probing, linux, nil, one, Success)
+	if runs != nil {
+		t.Errorf("a probe with no list read back as running %#v, where it says nothing", runs)
+	}
+	if want := fmt.Sprintf("[kind %d of 1]", Check); fmt.Sprint(absent) != want {
+		t.Errorf("a probe that says nothing of what it ran pushed %v, want %s: a whole build, as before", absent, want)
+	}
+	empty, runs := plan(probing, linux, []string{}, one, Success)
+	if runs == nil || len(runs) != 0 {
+		t.Errorf("a probe asked to run nothing read back as running %#v, where it is an empty list", runs)
+	}
+	if want := fmt.Sprintf("[kind %d of 1]", Probe); fmt.Sprint(empty) != want {
+		t.Errorf("a probe asked to run nothing pushed %v, want %s: #1's tree probed again on linux", empty, want)
+	}
+	if covering, _ := plan(probing, linux, linux, one, Success); fmt.Sprint(covering) != fmt.Sprint(absent) {
+		t.Errorf("a probe that ran linux pushed %v, where one that says nothing pushed %v", covering, absent)
+	}
+	said, _ := plan(probing, nil, nil, one, Success)
+	if nothing, _ := plan(probing, nil, []string{}, one, Success); fmt.Sprint(nothing) != fmt.Sprint(said) {
+		t.Errorf("a probe asked to run nothing of a candidate that named no job pushed %v, where one that says nothing pushed %v", nothing, said)
+	}
+	off := probing
+	off.Probes = false
+	said, _ = plan(off, linux, nil, nil, Failure)
+	if unsaid, _ := plan(off, linux, []string{}, nil, Failure); fmt.Sprint(unsaid) != fmt.Sprint(said) {
+		t.Errorf("with probes off, a failed probe of the trunk asked to run nothing did %v, where one that says nothing did %v", unsaid, said)
+	}
+}

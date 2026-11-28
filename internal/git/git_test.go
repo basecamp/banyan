@@ -186,6 +186,41 @@ func TestBuildsAreReadBackAsPushed(t *testing.T) {
 	}
 }
 
+// A probe reads back the contexts it was asked to run, each of its trailers in order, and one
+// that names none reads back as asked to run none: an empty list, not a missing one.
+func TestAProbeReadsBackEveryContextItWasAskedToRun(t *testing.T) {
+	o := newOrigin(t)
+	a := o.pr(1, "a", "a\n")
+	trunk := o.fetch()
+	one, _ := o.Repo.Merge(trunk, a, "")
+	note := "Banyan-Try: 1\nBanyan-Round: 1\nBanyan-Of: " + one + "\nBanyan-Probe-Of: " + one
+	two := o.Repo.Mark(one, note+"\nBanyan-Probe-Failed: linux (ci)\nBanyan-Probe-Failed: build: mac")
+	none := o.Repo.Mark(trunk, note)
+	for _, sha := range []queue.SHA{two, none} {
+		if err := o.Repo.Push(sha); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.fetch()
+	builds, err := o.Repo.Builds(trunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := map[queue.SHA][]string{}
+	for _, b := range builds {
+		if b.Kind != queue.Probe {
+			t.Errorf("%.12s read back as kind %d, where it is a probe", b.SHA, b.Kind)
+		}
+		runs[b.SHA] = b.Runs
+	}
+	if want := []string{"linux (ci)", "build: mac"}; !slices.Equal(runs[two], want) {
+		t.Errorf("a probe of two contexts reads back as running %q, want %q", runs[two], want)
+	}
+	if runs[none] == nil || len(runs[none]) != 0 {
+		t.Errorf("a probe that names no context reads back as running %#v, want an empty list", runs[none])
+	}
+}
+
 func TestLandingMovesTheTrunkAndTakesTheBranch(t *testing.T) {
 	o := newOrigin(t)
 	a, b := o.pr(1, "a", "a\n"), o.pr(2, "b", "b\n")
