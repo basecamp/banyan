@@ -6,6 +6,7 @@ package queue
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -93,15 +94,29 @@ type Build struct {
 	Started time.Time
 	// late marks a build read as lost for outliving the timeout with no verdict of its own.
 	late bool
-	// blind marks a probe read as giving no verdict for running fewer contexts than its red
-	// candidate has failed on.
-	blind bool
 }
 
-// covers says the build ran every context in failed: a whole build does, and so does a probe
-// that does not say what it ran.
-func (b Build) covers(failed []string) bool {
-	return b.Kind != Probe || b.Runs == nil || !slices.ContainsFunc(failed, func(f string) bool { return !slices.Contains(b.Runs, f) })
+// counts says the build is evidence about a red candidate that failed on the contexts named:
+// a whole build is, and so is a probe that does not say what it ran. Any other probe is only
+// where it was asked to run the same contexts, whatever their order, as their names read back.
+func (b Build) counts(failed []string) bool {
+	ran, want := named(b.Runs), named(failed)
+	slices.Sort(ran)
+	slices.Sort(want)
+	return b.Kind != Probe || b.Runs == nil || slices.Equal(slices.Compact(ran), slices.Compact(want))
+}
+
+// named is the names of contexts as a probe's trailers read them back, in order: each up to
+// its first line break, which would end its trailer, and without the whitespace at either end,
+// which git loses from the end of a commit's message, and none left empty.
+func named(contexts []string) (names []string) {
+	for _, c := range contexts {
+		c, _, _ = strings.Cut(c, "\n")
+		if c = strings.TrimSpace(c); c != "" {
+			names = append(names, c)
+		}
+	}
+	return names
 }
 
 // Tests is the prefix whose tree this build has.

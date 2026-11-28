@@ -221,6 +221,64 @@ func TestAProbeReadsBackEveryContextItWasAskedToRun(t *testing.T) {
 	}
 }
 
+// The candidate of #1 failed on contexts whose names end in a space, or hold nothing else, or
+// a line break. The probe a tick pushes for it reads back as asked to run them as its trailers
+// can say them, wherever they stand, and while CI has not begun it, a tick on the unchanged
+// world pushes nothing more.
+func TestAProbeOfContextsWhoseNamesEndInASpaceReadsBackAsAskedToRunThem(t *testing.T) {
+	for _, tc := range []struct{ failed, want []string }{
+		{[]string{"linux "}, []string{"linux"}},
+		{[]string{"mac ", "linux "}, []string{"mac", "linux"}},
+		{[]string{"  "}, []string{}},
+		{[]string{"build\nlinux"}, []string{"build"}},
+	} {
+		failed, want := tc.failed, tc.want
+		t.Run(fmt.Sprintf("%q", failed), func(t *testing.T) {
+			o := newOrigin(t)
+			a := o.pr(1, "a", "a\n")
+			trunk := o.fetch()
+			one, _ := o.Repo.Merge(trunk, a, "")
+			if err := o.Repo.Push(one); err != nil {
+				t.Fatal(err)
+			}
+			c := queue.Config{Slots: 2, MaxBatch: 3, Probes: true}
+			tick := func() (pushed []queue.Build) {
+				o.fetch()
+				builds, err := o.Repo.Builds(trunk)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, b := range builds {
+					if b.SHA == one {
+						builds[i].Verdict, builds[i].Failed = queue.Failure, failed
+					}
+				}
+				for _, act := range queue.Plan(queue.World{Trunk: trunk, PRs: []queue.PR{a}, Builds: builds, Repo: o.Repo}, c) {
+					if act.Do == "push" {
+						if err := o.Repo.Push(act.Build.SHA); err != nil {
+							t.Fatal(err)
+						}
+						pushed = append(pushed, act.Build)
+					}
+				}
+				return pushed
+			}
+			if first := tick(); len(first) != 1 || first[0].Kind != queue.Probe {
+				t.Fatalf("the first tick pushed %+v, want one probe", first)
+			}
+			if again := tick(); len(again) > 0 {
+				t.Errorf("a tick on the unchanged world pushed %d more builds", len(again))
+			}
+			builds, _ := o.Repo.Builds(trunk)
+			for _, b := range builds {
+				if b.Kind == queue.Probe && !slices.Equal(b.Runs, want) {
+					t.Errorf("the probe reads back as asked to run %q, want %q", b.Runs, want)
+				}
+			}
+		})
+	}
+}
+
 func TestLandingMovesTheTrunkAndTakesTheBranch(t *testing.T) {
 	o := newOrigin(t)
 	a, b := o.pr(1, "a", "a\n"), o.pr(2, "b", "b\n")

@@ -318,10 +318,10 @@ func (p *plan) weigh(r *red) {
 		}
 	}
 	for _, b := range r.builds {
-		// A probe pushed before more of the red's jobs had failed says nothing of it, and the
-		// next round, pushed with every one, is what the red is judged on.
-		if p.c.Probes && b.Round > 0 && !b.covers(r.failed) {
-			b.Verdict, b.blind = Error, true
+		// A probe asked to run other jobs than the red's says nothing of it, and the next
+		// round, pushed with the jobs as they now stand, is what the red is judged on.
+		if !b.counts(r.failed) {
+			b.Verdict = Error
 		}
 		if b.Round > 0 && b.Pushed.After(r.pushed) {
 			r.pushed = b.Pushed
@@ -339,7 +339,7 @@ func (p *plan) weigh(r *red) {
 				r.running = true
 				return
 			case b.Verdict == Error:
-				r.void = r.void || !b.blind
+				r.void = r.void || b.counts(r.failed)
 			case b.Verdict == Success:
 				g = max(g, j)
 			}
@@ -601,7 +601,7 @@ func (p *plan) evidence(r *red, j int, whole bool) Build {
 	if whole {
 		b.Kind, red = Check, ""
 	} else {
-		b.Runs = append([]string{}, r.failed...)
+		b.Runs = append([]string{}, named(r.failed)...)
 	}
 	b.SHA = p.fresh(func(n int) SHA { return p.w.Repo.Mark(parent, note(b.Kind, b.Round, r.of, red, r.failed, n)) })
 	return b
@@ -691,7 +691,7 @@ func note(kind Kind, round int, of, red SHA, failed []string, try int) string {
 		s += "\nBanyan-Check: whole"
 	case Probe:
 		s += "\nBanyan-Probe-Of: " + red
-		for _, context := range failed {
+		for _, context := range named(failed) {
 			s += "\nBanyan-Probe-Failed: " + context
 		}
 	}
