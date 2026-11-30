@@ -112,7 +112,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		withoutWait  int
 		errored      int
 		lone         = lonePushes(ticks)
-		loneLanded   int
+		landedOn     = map[queue.SHA]int{}
 	)
 	for _, rec := range recs {
 		trunks[rec.World.Trunk] = true
@@ -254,9 +254,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 						continue
 					}
 					landed++
-					if lone[a.SHA] {
-						loneLanded++
-					}
+					landedOn[a.SHA]++
 					start := r
 					if start.IsZero() {
 						start = h.queued
@@ -292,7 +290,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		return Score{}, window{}, liveRow{}, fmt.Errorf("%s holds no build with a verdict", dir)
 	}
 	builds, hasProbe := 0.0, false
-	wholeBuilds := 0
+	wholeBuilds, lonePushed, loneLanded := 0, 0, 0
 	for _, sha := range slices.Sorted(maps.Keys(pushed)) {
 		b := pushed[sha]
 		if !opts.contains(pushTimes[sha]) {
@@ -310,6 +308,10 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		} else {
 			builds++
 			wholeBuilds++
+			if lone[sha] {
+				lonePushed++
+				loneLanded += landedOn[sha]
+			}
 		}
 	}
 	inBuilds := func(ds []time.Duration) []float64 {
@@ -442,11 +444,11 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		if whole > 0 || !hasProbe {
 			row.BuildsPerLanding = number(sc.Builds)
 			if landed > loneLanded {
-				row.BuildsPerLandingWithoutLone = number((builds - float64(len(lone))) / float64(landed-loneLanded))
+				row.BuildsPerLandingWithoutLone = number((builds - float64(lonePushed)) / float64(landed-loneLanded))
 			}
 		}
 	}
-	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = len(lone), loneLanded
+	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = lonePushed, loneLanded
 	if busy > 0 {
 		row.LandingsPerHour = number(sc.PerHour)
 	}

@@ -17,9 +17,13 @@ def first_held_row:
   [.held_first_waited, .held_first_failed, .held_first_dropped, .held_first_passed, .held_first_overtaken, .held_first_other] as $held
   | if (.queue_added_over_30 // 0) == 0 or ($held | any(. == null)) then empty
     else "| The \(.queue_added_over_30) held over 30 min | \([$held, ["waited over 30 min for any candidate", "after their first candidate failed", "after it was dropped while building", "after their first candidate passed and could not land", "landed by a later candidate while the first still built or had just passed", "other"]] | transpose | map(select(.[0] > 0) | "\(.[0]) \(.[1])") | join(", ")) |" end;
+def lone_left_out: "\(.lone_pushes_onto_an_idle_queue) lone push\(if .lone_pushes_onto_an_idle_queue == 1 then "" else "es" end) onto an idle queue";
+def lone_landings: "\(.landings_of_lone_pushes) landing\(if .landings_of_lone_pushes == 1 then "" else "s" end)";
 def builds_row($batched):
-  if $batched == null or .builds_per_landing_without_lone_pushes == null then "| Builds per landing | \(.builds_per_landing | n2) |"
-  else "| Builds per landing | \(.builds_per_landing | n2); \(.builds_per_landing_without_lone_pushes | n2) with \(.lone_pushes_onto_an_idle_queue) lone push\(if .lone_pushes_onto_an_idle_queue == 1 then "" else "es" end) onto an idle queue left out (\(.landings_of_lone_pushes) landing\(if .landings_of_lone_pushes == 1 then "" else "s" end)) |" end;
+  "| Builds per landing | \(.builds_per_landing | n2)\(if $batched == null or .builds_per_landing == null then ""
+    elif .builds_per_landing_without_lone_pushes != null then "; \(.builds_per_landing_without_lone_pushes | n2) with \(lone_left_out) left out (\(lone_landings))"
+    elif (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; no landing is left once the \(lone_left_out) (\(lone_landings)) \(if .lone_pushes_onto_an_idle_queue == 1 then "is" else "are" end) left out"
+    else "" end) |";
 def gap_row: "| Longest wait of a ready head with no landing | \(if .ready_gaps == null then "not measured" elif .longest_ready_gap_minutes == null then "none" else "\(.longest_ready_gap_minutes | n1) min, \(.longest_ready_gap_from | hm) to \(.longest_ready_gap_to | hm)" end) |";
 def red_row: "| Red candidates | \(if .red_candidates == null then "not measured" elif .red_candidates == 0 then "none" else "\(.red_candidates), holding \(.red_pull_requests | n1) pull requests; " + (if (.red_read_n // 0) > 0 then "failed job seen to read red \(.red_read_median_minutes | n1) min at the median over \(.red_read_n)" else "no failed job's time was recorded" end) end) |";
 def batched_target($repo): if $repo == "basecamp/hey-native-apps" then 0.5 else null end;

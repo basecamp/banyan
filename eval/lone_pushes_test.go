@@ -14,11 +14,10 @@ func loneCandidate(sha queue.SHA, numbers ...int) queue.Build {
 	return b
 }
 
-// loneRow pushes the builds in the first tick beside the unanswered ones, answers each ten
+// loneTicks pushes the builds in the first tick beside the unanswered ones, answers each ten
 // minutes later with a pass unless it already holds a verdict, and lands the candidates that
 // pass one tick at a time.
-func loneRow(t *testing.T, unanswered []queue.Build, pushes ...queue.Build) liveRow {
-	t.Helper()
+func loneTicks(unanswered []queue.Build, pushes ...queue.Build) []queue.Recording {
 	prs := []queue.PR{replayPR(1), replayPR(2)}
 	first := replayTick(0, prs...)
 	first.World.Builds = unanswered
@@ -47,7 +46,12 @@ func loneRow(t *testing.T, unanswered []queue.Build, pushes ...queue.Build) live
 	if len(landing) > 0 {
 		last.World.Trunk = landing[len(landing)-1].SHA
 	}
-	_, _, row := replayWindow(t, durationBuild(append(recs, last), 5), 30)
+	return durationBuild(append(recs, last), 5)
+}
+
+func loneRow(t *testing.T, unanswered []queue.Build, pushes ...queue.Build) liveRow {
+	t.Helper()
+	_, _, row := replayWindow(t, loneTicks(unanswered, pushes...), 30)
 	return row
 }
 
@@ -57,6 +61,8 @@ func TestLiveLeavesOutALonePushOntoAnIdleQueueWithItsLandings(t *testing.T) {
 	round, check, probe := loneCandidate("a", 1), loneCandidate("a", 1), loneCandidate("a", 1)
 	round.Round = 1
 	check.Kind, probe.Kind = queue.Check, queue.Probe
+	probeFirst, checkFirst := loneCandidate("p", 1), loneCandidate("c", 1)
+	probeFirst.Kind, checkFirst.Kind, checkFirst.Round = queue.Probe, queue.Check, 1
 	for _, c := range []struct {
 		name               string
 		unanswered, pushes []queue.Build
@@ -66,6 +72,9 @@ func TestLiveLeavesOutALonePushOntoAnIdleQueueWithItsLandings(t *testing.T) {
 		{"while another build is unanswered", []queue.Build{{SHA: "out", Kind: queue.Probe, Pushed: replayStart}}, []queue.Build{loneCandidate("a", 1)}, 0, 0},
 		{"second in its tick", nil, []queue.Build{loneCandidate("a", 1), loneCandidate("b", 2)}, 1, 1},
 		{"failed", nil, []queue.Build{failed}, 1, 0},
+		{"failed, with a second candidate of its pull request landing from the same tick", nil, []queue.Build{failed, loneCandidate("b", 1)}, 1, 0},
+		{"after a probe in its tick", nil, []queue.Build{probeFirst, loneCandidate("b", 2)}, 0, 0},
+		{"after a check of a later round in its tick", nil, []queue.Build{checkFirst, loneCandidate("b", 2)}, 0, 0},
 		{"of two pull requests", nil, []queue.Build{loneCandidate("a", 1, 2)}, 0, 0},
 		{"a candidate of a blame round", nil, []queue.Build{round}, 0, 0},
 		{"a check", nil, []queue.Build{check}, 0, 0},
@@ -86,5 +95,23 @@ func TestLiveGivesBuildsPerLandingWithAndWithoutLonePushes(t *testing.T) {
 	}
 	if row := loneRow(t, nil, loneCandidate("a", 1)); row.BuildsPerLandingWithoutLone != nil {
 		t.Fatalf("every landing a lone push's, and builds per landing without them %v", *row.BuildsPerLandingWithoutLone)
+	}
+}
+
+func TestLiveTakesALonePushOffTheBuildsItWasCountedIn(t *testing.T) {
+	failed := loneCandidate("a", 1)
+	failed.Verdict = queue.Failure
+	row := loneRow(t, nil, failed, loneCandidate("b", 2))
+	if row.Landed != 1 || row.LonePushesOntoAnIdleQueue != 1 || row.BuildsPerLanding == nil || *row.BuildsPerLanding != 3 || row.BuildsPerLandingWithoutLone == nil || *row.BuildsPerLandingWithoutLone != 2 {
+		t.Fatalf("landed %d, %d lone pushes, builds per landing %v, without the lone push %v", row.Landed, row.LonePushesOntoAnIdleQueue, measured(row.BuildsPerLanding), measured(row.BuildsPerLandingWithoutLone))
+	}
+
+	lead := replayTick(-5, replayPR(1), replayPR(2))
+	early := loneCandidate("a", 1)
+	early.Pushed = lead.World.Now
+	lead.Actions = []queue.Action{{Do: "push", Build: early}}
+	_, _, row = replayWindow(t, append([]queue.Recording{lead}, loneTicks(nil, loneCandidate("a", 1))...), 30)
+	if row.Landed != 1 || row.LonePushesOntoAnIdleQueue != 0 || row.LandingsOfLonePushes != 0 || row.BuildsPerLanding == nil || row.BuildsPerLandingWithoutLone == nil || *row.BuildsPerLandingWithoutLone != *row.BuildsPerLanding {
+		t.Fatalf("pushed first before the window: landed %d, %d lone pushes with %d landings, builds per landing %v, without lone pushes %v", row.Landed, row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes, measured(row.BuildsPerLanding), measured(row.BuildsPerLandingWithoutLone))
 	}
 }

@@ -241,16 +241,21 @@ func TestDailyRowHoldsNoLimitOnBuildsPerLanding(t *testing.T) {
 }
 
 func TestDailyRowGivesBuildsPerLandingWithoutLonePushesWhereTheBatchedTargetApplies(t *testing.T) {
+	lone := func(without, lone, landings string) string {
+		return `,"builds_per_landing_without_lone_pushes":` + without + `,"lone_pushes_onto_an_idle_queue":` + lone + `,"landings_of_lone_pushes":` + landings
+	}
 	for _, c := range []struct {
-		repo, lone, landings, line string
+		repo, live, line string
 	}{
-		{"basecamp/hey-native-apps", "15", "15", "| Builds per landing | 0.67; 0.62 with 15 lone pushes onto an idle queue left out (15 landings) |\n"},
-		{"basecamp/hey-native-apps", "1", "0", "| Builds per landing | 0.67; 0.62 with 1 lone push onto an idle queue left out (0 landings) |\n"},
-		{"basecamp/hey2", "15", "15", "| Builds per landing | 0.67 |\n"},
+		{"basecamp/hey-native-apps", lone("0.6175", "15", "15"), "| Builds per landing | 0.67; 0.62 with 15 lone pushes onto an idle queue left out (15 landings) |\n"},
+		{"basecamp/hey-native-apps", lone("0.6175", "1", "0"), "| Builds per landing | 0.67; 0.62 with 1 lone push onto an idle queue left out (0 landings) |\n"},
+		{"basecamp/hey-native-apps", lone("null", "3", "3"), "| Builds per landing | 0.67; no landing is left once the 3 lone pushes onto an idle queue (3 landings) are left out |\n"},
+		{"basecamp/hey-native-apps", lone("null", "1", "1"), "| Builds per landing | 0.67; no landing is left once the 1 lone push onto an idle queue (1 landing) is left out |\n"},
+		{"basecamp/hey-native-apps", "", "| Builds per landing | 0.67 |\n"},
+		{"basecamp/hey2", lone("0.6175", "15", "15"), "| Builds per landing | 0.67 |\n"},
 	} {
 		dir := standIns(t)
-		live := `LIVE=,"builds_per_landing":0.6682,"builds_per_landing_without_lone_pushes":0.6175,"lone_pushes_onto_an_idle_queue":` + c.lone + `,"landings_of_lone_pushes":` + c.landings
-		if status, _ := dailyRowOf(t, dir, c.repo, "COMMIT="+strings.Repeat("a", 40), live); status != 0 {
+		if status, _ := dailyRowOf(t, dir, c.repo, "COMMIT="+strings.Repeat("a", 40), `LIVE=,"builds_per_landing":0.6682`+c.live); status != 0 {
 			t.Fatalf("status %d", status)
 		}
 		data, _ := os.ReadFile(filepath.Join(dir, "state", filepath.Base(c.repo), "rows", "2026-11-18.md"))
