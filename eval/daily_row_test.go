@@ -240,6 +240,26 @@ func TestDailyRowHoldsNoLimitOnBuildsPerLanding(t *testing.T) {
 	}
 }
 
+func TestDailyRowGivesBuildsPerLandingWithoutLonePushesWhereTheBatchedTargetApplies(t *testing.T) {
+	for _, c := range []struct {
+		repo, lone, landings, line string
+	}{
+		{"basecamp/hey-native-apps", "15", "15", "| Builds per landing | 0.67; 0.62 with 15 lone pushes onto an idle queue left out (15 landings) |\n"},
+		{"basecamp/hey-native-apps", "1", "0", "| Builds per landing | 0.67; 0.62 with 1 lone push onto an idle queue left out (0 landings) |\n"},
+		{"basecamp/hey2", "15", "15", "| Builds per landing | 0.67 |\n"},
+	} {
+		dir := standIns(t)
+		live := `LIVE=,"builds_per_landing":0.6682,"builds_per_landing_without_lone_pushes":0.6175,"lone_pushes_onto_an_idle_queue":` + c.lone + `,"landings_of_lone_pushes":` + c.landings
+		if status, _ := dailyRowOf(t, dir, c.repo, "COMMIT="+strings.Repeat("a", 40), live); status != 0 {
+			t.Fatalf("status %d", status)
+		}
+		data, _ := os.ReadFile(filepath.Join(dir, "state", filepath.Base(c.repo), "rows", "2026-11-18.md"))
+		if row := string(data); !strings.Contains(row, c.line) {
+			t.Fatalf("%s reads:\n%s", c.repo, row)
+		}
+	}
+}
+
 const (
 	beforeLive = `,"landed":3,"wait_p50_minutes":40,"wait_p90_minutes":80,"wait_p50":1.25,"wait_p90":2.5,"build_median_minutes":32,` +
 		`"queue_added_p50_minutes":9,"queue_added_p90_minutes":20,"queue_added_over_30":1,"split_landings":3,"unsplit_landings":0,"builds_per_landing":0.5,` +

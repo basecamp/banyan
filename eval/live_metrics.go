@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"runtime/debug"
@@ -73,6 +74,9 @@ type liveRow struct {
 	EjectedP90                       *float64   `json:"ejected_p90"`
 	EjectedP90Minutes                *float64   `json:"ejected_p90_minutes"`
 	BuildsPerLanding                 *float64   `json:"builds_per_landing"`
+	LonePushesOntoAnIdleQueue        int        `json:"lone_pushes_onto_an_idle_queue"`
+	LandingsOfLonePushes             int        `json:"landings_of_lone_pushes"`
+	BuildsPerLandingWithoutLone      *float64   `json:"builds_per_landing_without_lone_pushes"`
 	LandingsPerHour                  *float64   `json:"landings_per_hour"`
 	WrongEjections                   int        `json:"wrong_ejections"`
 	WrongPer1000                     *float64   `json:"wrong_per_1000"`
@@ -266,6 +270,32 @@ func pushTimes(recs []queue.Recording) map[queue.SHA]time.Time {
 		}
 	}
 	return pushes
+}
+
+// lonePushes is the round-0 candidates of one pull request each that a tick pushed while no
+// build of any kind was unanswered and it pushed nothing before them, judged at their first push.
+func lonePushes(ticks []queue.Recording) map[queue.SHA]bool {
+	lone := map[queue.SHA]bool{}
+	for _, rec := range ticks {
+		out := 0
+		for _, b := range rec.World.Builds {
+			if b.Verdict == queue.Pending {
+				out++
+			}
+		}
+		pushes := 0
+		for _, a := range rec.Actions {
+			if a.Do != "push" {
+				continue
+			}
+			if _, judged := lone[a.Build.SHA]; !judged && a.Build.Kind == queue.Candidate && a.Build.Round == 0 {
+				lone[a.Build.SHA] = len(a.Build.Chain) == 1 && out+pushes == 0
+			}
+			pushes++
+		}
+	}
+	maps.DeleteFunc(lone, func(_ queue.SHA, alone bool) bool { return !alone })
+	return lone
 }
 
 func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLanding) liveMeasures {

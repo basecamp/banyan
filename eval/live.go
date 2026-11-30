@@ -111,6 +111,8 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		causes       int
 		withoutWait  int
 		errored      int
+		lone         = lonePushes(ticks)
+		loneLanded   int
 	)
 	for _, rec := range recs {
 		trunks[rec.World.Trunk] = true
@@ -252,6 +254,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 						continue
 					}
 					landed++
+					if lone[a.SHA] {
+						loneLanded++
+					}
 					start := r
 					if start.IsZero() {
 						start = h.queued
@@ -436,8 +441,12 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.WrongPer1000 = number(sc.Wrong)
 		if whole > 0 || !hasProbe {
 			row.BuildsPerLanding = number(sc.Builds)
+			if landed > loneLanded {
+				row.BuildsPerLandingWithoutLone = number((builds - float64(len(lone))) / float64(landed-loneLanded))
+			}
 		}
 	}
+	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = len(lone), loneLanded
 	if busy > 0 {
 		row.LandingsPerHour = number(sc.PerHour)
 	}
