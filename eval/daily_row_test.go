@@ -252,7 +252,12 @@ func TestDailyRowGivesBuildsPerLandingWithoutLonePushesWhereTheBatchedTargetAppl
 		{"basecamp/hey-native-apps", lone("null", "3", "3"), "| Builds per landing | 0.67; no landing is left once the 3 lone pushes onto an idle queue (3 landings) are left out |\n"},
 		{"basecamp/hey-native-apps", lone("null", "1", "1"), "| Builds per landing | 0.67; no landing is left once the 1 lone push onto an idle queue (1 landing) is left out |\n"},
 		{"basecamp/hey-native-apps", "", "| Builds per landing | 0.67 |\n"},
-		{"basecamp/hey-native-apps", `,"builds_per_landing":null` + lone("null", "3", "3"), "| Builds per landing | not measured |\n"},
+		{"basecamp/hey-native-apps", lone("0.5004", "2", "2"), "| Builds per landing | 0.67; 0.501 with 2 lone pushes onto an idle queue left out (2 landings) |\n"},
+		{"basecamp/hey-native-apps", lone("0.5", "2", "2"), "| Builds per landing | 0.67; 0.5 with 2 lone pushes onto an idle queue left out (2 landings) |\n"},
+		{"basecamp/hey-native-apps", lone("0.4996", "2", "2"), "| Builds per landing | 0.67; 0.5 with 2 lone pushes onto an idle queue left out (2 landings) |\n"},
+		{"basecamp/hey-native-apps", `,"builds_per_landing":null` + lone("null", "3", "0"), "| Builds per landing | not measured; 3 lone pushes onto an idle queue (0 landings) |\n"},
+		{"basecamp/hey-native-apps", `,"builds_per_landing":null` + lone("null", "0", "0"), "| Builds per landing | not measured |\n"},
+		{"basecamp/hey2", `,"builds_per_landing":null` + lone("null", "3", "0"), "| Builds per landing | not measured |\n"},
 		{"basecamp/hey2", lone("0.6175", "15", "15"), "| Builds per landing | 0.67 |\n"},
 	} {
 		dir := standIns(t)
