@@ -73,6 +73,9 @@ type liveRow struct {
 	EjectedP90                       *float64   `json:"ejected_p90"`
 	EjectedP90Minutes                *float64   `json:"ejected_p90_minutes"`
 	BuildsPerLanding                 *float64   `json:"builds_per_landing"`
+	LonePushesOntoAnIdleQueue        int        `json:"lone_pushes_onto_an_idle_queue"`
+	LandingsOfLonePushes             int        `json:"landings_of_lone_pushes"`
+	BuildsPerLandingWithoutLone      *float64   `json:"builds_per_landing_without_lone_pushes"`
 	LandingsPerHour                  *float64   `json:"landings_per_hour"`
 	WrongEjections                   int        `json:"wrong_ejections"`
 	WrongPer1000                     *float64   `json:"wrong_per_1000"`

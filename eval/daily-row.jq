@@ -17,9 +17,16 @@ def first_held_row:
   [.held_first_waited, .held_first_failed, .held_first_dropped, .held_first_passed, .held_first_overtaken, .held_first_other] as $held
   | if (.queue_added_over_30 // 0) == 0 or ($held | any(. == null)) then empty
     else "| The \(.queue_added_over_30) held over 30 min | \([$held, ["waited over 30 min for any candidate", "after their first candidate failed", "after it was dropped while building", "after their first candidate passed and could not land", "landed by a later candidate while the first still built or had just passed", "other"]] | transpose | map(select(.[0] > 0) | "\(.[0]) \(.[1])") | join(", ")) |" end;
-def builds_row: "| Builds per landing | \(.builds_per_landing | n2) |";
+def lone_left_out: "\(.lone_pushes_onto_an_idle_queue) lone push\(if .lone_pushes_onto_an_idle_queue == 1 then "" else "es" end) onto an idle queue";
+def lone_landings: "\(.landings_of_lone_pushes) landing\(if .landings_of_lone_pushes == 1 then "" else "s" end)";
+def builds_row($batched):
+  "| Builds per landing | \(.builds_per_landing | n2)\(if $batched == null or .builds_per_landing == null then ""
+    elif .builds_per_landing_without_lone_pushes != null then "; \(.builds_per_landing_without_lone_pushes | n2) with \(lone_left_out) left out (\(lone_landings))"
+    elif (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; no landing is left once the \(lone_left_out) (\(lone_landings)) \(if .lone_pushes_onto_an_idle_queue == 1 then "is" else "are" end) left out"
+    else "" end) |";
 def gap_row: "| Longest wait of a ready head with no landing | \(if .ready_gaps == null then "not measured" elif .longest_ready_gap_minutes == null then "none" else "\(.longest_ready_gap_minutes | n1) min, \(.longest_ready_gap_from | hm) to \(.longest_ready_gap_to | hm)" end) |";
 def red_row: "| Red candidates | \(if .red_candidates == null then "not measured" elif .red_candidates == 0 then "none" else "\(.red_candidates), holding \(.red_pull_requests | n1) pull requests; " + (if (.red_read_n // 0) > 0 then "failed job seen to read red \(.red_read_median_minutes | n1) min at the median over \(.red_read_n)" else "no failed job's time was recorded" end) end) |";
+def batched_target($repo): if $repo == "basecamp/hey-native-apps" then 0.5 else null end;
 def busiest_target($repo): if $repo == "basecamp/hey-native-apps" then 16 elif $repo == "basecamp/hey2" then 12 else null end;
 def backlog_judged: (.backlog_longest_minutes // 0) >= 60;
 def busiest_row($target; $day):
@@ -59,7 +66,7 @@ def later_row:
   "|---|---|",
   ($l | ready_row),
   "| Minutes the queue adds, median / p90 / p95 | \($l.queue_added_p50_minutes | n1) / \($l.queue_added_p90_minutes | n1) / \($l.queue_added_p95_minutes | n1) |",
-  ($l | held_row, first_row, first_held_row, builds_row, busiest_row($target; true), gap_row, red_row),
+  ($l | held_row, first_row, first_held_row, builds_row(batched_target($repo)), busiest_row($target; true), gap_row, red_row),
   "| Trunk moves no recorded tick planned | \($l.unplanned_trunk_moves | n1)\(if ($l.unplanned_trunk_moves // 0) > 0 then " (a merge outside the queue, or a tick whose record is missing; its landings are not counted)" else "" end) |",
   ($l | thrown_row, dropped_row),
   (if ($l.unconfirmed_landing_plans // 0) > 0 then "| Landing plans in the window the records never confirm | \($l.unconfirmed_landing_plans) (a refused push, or a landing confirmed after the records end) |" else empty end),
@@ -77,4 +84,4 @@ def later_row:
    | "",
      (if .live == null or .live.ticks == 0 then "**\($title)**: no records cover them."
       elif (.live.landed // 0) == 0 then .live | summary($title; "no landings"), (if (.passing_candidates_thrown_away // 0) > 0 or (.building_candidates_dropped // 0) > 0 then "", "| | |", "|---|---|", thrown_row, dropped_row else empty end)
-      else (.live | summary($title; "no landings"), "", "| | |", "|---|---|", ready_row, held_row, builds_row, busiest_row(null; false), gap_row, red_row, thrown_row, dropped_row), (.takeouts | takeouts_row, later_row) end))
+      else (.live | summary($title; "no landings"), "", "| | |", "|---|---|", ready_row, held_row, builds_row(null), busiest_row(null; false), gap_row, red_row, thrown_row, dropped_row), (.takeouts | takeouts_row, later_row) end))

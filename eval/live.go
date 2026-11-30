@@ -111,6 +111,8 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		causes       int
 		withoutWait  int
 		errored      int
+		lone         = map[queue.SHA]bool{} // judged at the push that first sets a commit's push time
+		landedOn     = map[queue.SHA]int{}
 	)
 	for _, rec := range recs {
 		trunks[rec.World.Trunk] = true
@@ -199,7 +201,10 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 				good[b.Tests()] = good[b.Tests()] || b.Verdict == queue.Success
 			}
 		}
+		idle := !slices.ContainsFunc(rec.World.Builds, func(b queue.Build) bool { return b.Verdict == queue.Pending })
 		for _, a := range rec.Actions {
+			idleBefore := idle
+			idle = idle && a.Do != "push"
 			if before[a.SHA] || before[a.Build.SHA] {
 				continue
 			}
@@ -208,6 +213,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 				pushed[a.Build.SHA] = a.Build
 				if _, ok := pushTimes[a.Build.SHA]; !ok {
 					pushTimes[a.Build.SHA] = now
+					lone[a.Build.SHA] = idleBefore && a.Build.Kind == queue.Candidate && a.Build.Round == 0 && len(a.Build.Chain) == 1
 				}
 				if _, seen := firstPush[a.Build.SHA]; !seen {
 					firstPush[a.Build.SHA] = now
@@ -252,6 +258,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 						continue
 					}
 					landed++
+					landedOn[a.SHA]++
 					start := r
 					if start.IsZero() {
 						start = h.queued
@@ -287,7 +294,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		return Score{}, window{}, liveRow{}, fmt.Errorf("%s holds no build with a verdict", dir)
 	}
 	builds, hasProbe := 0.0, false
-	wholeBuilds := 0
+	wholeBuilds, lonePushed, loneLanded := 0, 0, 0
 	for _, sha := range slices.Sorted(maps.Keys(pushed)) {
 		b := pushed[sha]
 		if !opts.contains(pushTimes[sha]) {
@@ -305,6 +312,10 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		} else {
 			builds++
 			wholeBuilds++
+			if lone[sha] {
+				lonePushed++
+				loneLanded += landedOn[sha]
+			}
 		}
 	}
 	inBuilds := func(ds []time.Duration) []float64 {
@@ -436,8 +447,12 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.WrongPer1000 = number(sc.Wrong)
 		if whole > 0 || !hasProbe {
 			row.BuildsPerLanding = number(sc.Builds)
+			if landed > loneLanded {
+				row.BuildsPerLandingWithoutLone = number((builds - float64(lonePushed)) / float64(landed-loneLanded))
+			}
 		}
 	}
+	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = lonePushed, loneLanded
 	if busy > 0 {
 		row.LandingsPerHour = number(sc.PerHour)
 	}
