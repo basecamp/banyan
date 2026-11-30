@@ -111,7 +111,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		causes       int
 		withoutWait  int
 		errored      int
-		lone         = lonePushes(ticks)
+		lone         = map[queue.SHA]bool{} // judged at the push that first sets a commit's push time
 		landedOn     = map[queue.SHA]int{}
 	)
 	for _, rec := range recs {
@@ -201,7 +201,10 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 				good[b.Tests()] = good[b.Tests()] || b.Verdict == queue.Success
 			}
 		}
+		idle := !slices.ContainsFunc(rec.World.Builds, func(b queue.Build) bool { return b.Verdict == queue.Pending })
 		for _, a := range rec.Actions {
+			idleBefore := idle
+			idle = idle && a.Do != "push"
 			if before[a.SHA] || before[a.Build.SHA] {
 				continue
 			}
@@ -210,6 +213,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 				pushed[a.Build.SHA] = a.Build
 				if _, ok := pushTimes[a.Build.SHA]; !ok {
 					pushTimes[a.Build.SHA] = now
+					lone[a.Build.SHA] = idleBefore && a.Build.Kind == queue.Candidate && a.Build.Round == 0 && len(a.Build.Chain) == 1
 				}
 				if _, seen := firstPush[a.Build.SHA]; !seen {
 					firstPush[a.Build.SHA] = now
