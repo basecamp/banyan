@@ -19,9 +19,11 @@ def first_held_row:
     else "| The \(.queue_added_over_30) held over 30 min | \([$held, ["waited over 30 min for any candidate", "after their first candidate failed", "after it was dropped while building", "after their first candidate passed and could not land", "landed by a later candidate while the first still built or had just passed", "other"]] | transpose | map(select(.[0] > 0) | "\(.[0]) \(.[1])") | join(", ")) |" end;
 def lone_left_out: "\(.lone_pushes_onto_an_idle_queue) lone push\(if .lone_pushes_onto_an_idle_queue == 1 then "" else "es" end) onto an idle queue";
 def lone_landings: "\(.landings_of_lone_pushes) landing\(if .landings_of_lone_pushes == 1 then "" else "s" end)";
+def over($target): if . > $target and (. * 100 | round / 100) <= $target then (. * 1000 | ceil / 1000 | tostring) else n2 end;
 def builds_row($batched):
-  "| Builds per landing | \(.builds_per_landing | n2)\(if $batched == null or .builds_per_landing == null then ""
-    elif .builds_per_landing_without_lone_pushes != null then "; \(.builds_per_landing_without_lone_pushes | n2) with \(lone_left_out) left out (\(lone_landings))"
+  "| Builds per landing | \(.builds_per_landing | n2)\(if $batched == null then ""
+    elif .builds_per_landing == null then (if (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; \(lone_left_out) (\(lone_landings))" else "" end)
+    elif .builds_per_landing_without_lone_pushes != null then "; \(.builds_per_landing_without_lone_pushes | over($batched)) with \(lone_left_out) left out (\(lone_landings))"
     elif (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; no landing is left once the \(lone_left_out) (\(lone_landings)) \(if .lone_pushes_onto_an_idle_queue == 1 then "is" else "are" end) left out"
     else "" end) |";
 def gap_row: "| Longest wait of a ready head with no landing | \(if .ready_gaps == null then "not measured" elif .longest_ready_gap_minutes == null then "none" else "\(.longest_ready_gap_minutes | n1) min, \(.longest_ready_gap_from | hm) to \(.longest_ready_gap_to | hm)" end) |";
