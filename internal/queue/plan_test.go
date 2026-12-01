@@ -462,6 +462,35 @@ func TestAProbeNamesTheContextsThatFailedOnTheRedBuild(t *testing.T) {
 	}
 }
 
+// #1's candidate failed, and the first round's probe of #1 and the second's of the trunk alone
+// are out. Then the candidate reads passed, or pending, on the same commit: no attempt that
+// failed is left for a probe to name, so the third round goes out as a whole build.
+func TestARoundOfARedWhoseOwnAttemptNoLongerReadsFailedIsAWholeBuild(t *testing.T) {
+	now := time.Unix(0, 0)
+	one := []Member{member(1, "m1")}
+	probe := func(sha SHA, chain []Member, n int) Build {
+		at := now.Add(time.Duration(n) * time.Minute)
+		return Build{SHA: sha, Kind: Probe, Base: "trunk", Chain: chain, Round: n, Of: "m1", Verdict: Pending, Pushed: at, Started: at}
+	}
+	for _, verdict := range []Verdict{Success, Pending} {
+		w := World{Now: now.Add(10 * time.Minute), Trunk: "trunk", Repo: commits{}, PRs: queuedAt(now, 1),
+			Builds: []Build{
+				{SHA: "m1", Base: "trunk", Chain: one, Verdict: verdict, Pushed: now, Started: now},
+				probe("p1", one, 1), probe("p2", nil, 2),
+			}}
+		var pushed []string
+		for _, a := range Plan(w, Config{Slots: 1, MaxBatch: 1, Probes: true, Recheck: 10 * time.Minute}) {
+			if a.Do == "push" {
+				pushed = append(pushed, a.Build.SHA)
+			}
+		}
+		want := fmt.Sprintf("[mark(m1,%q)]", "Banyan-Try: 1\nBanyan-Round: 3\nBanyan-Of: m1\nBanyan-Check: whole")
+		if fmt.Sprint(pushed) != want {
+			t.Errorf("with the candidate's verdict %d, pushed %v, want %s", verdict, pushed, want)
+		}
+	}
+}
+
 func TestKeepLandedExpiryUsesOnlyTheMark(t *testing.T) {
 	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	for _, kind := range []Kind{Candidate, Check, Probe} {
