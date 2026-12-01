@@ -531,7 +531,7 @@ func (p *plan) retry() {
 // rounds begins the next round of each red candidate that is ready for one.
 func (p *plan) rounds() {
 	for _, r := range p.reds {
-		k, whole, low := len(r.chain), r.whole, max(r.lo, 0)
+		k, whole, low := len(r.chain), r.whole || r.sha == "", max(r.lo, 0)
 		span := r.hi - low
 		// A span of one, and a span that one round of whole builds reaches all of, is put
 		// to the test at once: each round is the next build of every suspect's test, pushed
