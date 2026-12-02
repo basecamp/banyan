@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -244,6 +245,41 @@ func TestCheckerCurrentPlanner(t *testing.T) {
 		sample := sum.bestByInv[inv]
 		t.Errorf("%s is broken in %s:\n%s", inv, sample.world.Name, formatTrace(sample.result))
 	}
+}
+
+func TestThePlannerReadsNothingABuildPassed(t *testing.T) {
+	var mu sync.Mutex
+	var compared int
+	var differ []string
+	plan := func(w queue.World, c queue.Config) []queue.Action {
+		want := queue.Plan(w, c)
+		passed := w
+		passed.Builds = slices.Clone(w.Builds)
+		for i := range passed.Builds {
+			passed.Builds[i].Passed = []string{"apple", "lint", "unit"}
+		}
+		got := queue.Plan(passed, c)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(w.Builds) > 0 {
+			compared++
+		}
+		if !reflect.DeepEqual(got, want) && len(differ) < 3 {
+			differ = append(differ, fmt.Sprintf("got %v, want %v", got, want))
+		}
+		return want
+	}
+	sum := checkSuite(defaultWorlds(), mutant{plan: plan, verify: queue.Verify})
+	if compared == 0 {
+		t.Fatal("no world planned with a build")
+	}
+	for _, d := range differ {
+		t.Error(d)
+	}
+	if sum.brokenWorlds > 0 {
+		t.Errorf("%d worlds broken: %v", sum.brokenWorlds, sum.brokenInvs)
+	}
+	t.Logf("%d plans with builds compared over %d worlds", compared, sum.worlds)
 }
 
 func TestCheckerCounterexample(t *testing.T) {

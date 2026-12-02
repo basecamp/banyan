@@ -2031,6 +2031,37 @@ func TestARedCandidatesFailedJobsComeOnlyFromTheConfiguredApp(t *testing.T) {
 	}
 }
 
+func TestABuildsPassedJobsAreItsOtherContextsThatReadSuccess(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.queue(1, "a", "1\n")
+	w.now = w.now.Add(time.Minute)
+	if err := w.q.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	var cand string
+	for _, sha := range w.o.Branches("merge-queue/") {
+		cand = sha
+	}
+	w.set(cand, "merge-queue", "success")
+	w.set(cand, "merge-queue/build", "success")
+	w.set(cand, "unit", "success")
+	w.set(cand, "lint", "failure")
+	w.set(cand, "docs", "pending")
+	w.set(cand, "bad\nname", "success")
+	w.check(cand, "apple", "success", w.now)
+	r, err := w.q.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.World.Builds) != 1 {
+		t.Fatalf("builds = %+v, want one", r.World.Builds)
+	}
+	b := r.World.Builds[0]
+	if !slices.Equal(b.Failed, []string{"lint"}) || !slices.Equal(b.Passed, []string{"apple", "unit"}) {
+		t.Errorf("Failed = %q, Passed = %q, want [lint] and [apple unit]", b.Failed, b.Passed)
+	}
+}
+
 func TestKeepConfig(t *testing.T) {
 	for _, value := range []string{"bad", "-1s", "0s", "3m", ""} {
 		t.Run(value, func(t *testing.T) {

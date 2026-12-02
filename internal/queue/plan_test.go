@@ -735,6 +735,28 @@ func TestKeepUnlandedLifecyclesMatchWithoutKeep(t *testing.T) {
 	}
 }
 
+func TestARecordingKeepsTheContextsABuildPassed(t *testing.T) {
+	written, err := json.Marshal(Recording{World: World{Builds: []Build{{SHA: "m", Failed: []string{"lint"}, Passed: []string{"apple", "unit"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec Recording
+	if err := json.Unmarshal(written, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if b := rec.World.Builds[0]; !slices.Equal(b.Passed, []string{"apple", "unit"}) || !slices.Equal(b.Failed, []string{"lint"}) {
+		t.Errorf("read back %+v", b)
+	}
+
+	var old Recording
+	if err := json.Unmarshal([]byte(`{"World":{"Builds":[{"SHA":"m","Failed":["lint"]}]}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if b := old.World.Builds[0]; b.Passed != nil || !slices.Equal(b.Failed, []string{"lint"}) {
+		t.Errorf("a recording written before Passed read back %+v", b)
+	}
+}
+
 func TestKeepZeroAddsNothingToARecording(t *testing.T) {
 	b, err := json.Marshal(Build{SHA: "m"})
 	if err != nil {
