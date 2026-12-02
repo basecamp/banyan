@@ -79,6 +79,10 @@ type Build struct {
 	// Failed names the contexts that failed on the commit beside its verdict's own: the jobs
 	// of its build, where the repository's CI reports each as a context.
 	Failed []string
+	// Passed names the contexts that read success on the commit beside its verdict's own, as
+	// the tick read them. A check run that was skipped reads success too, and a later run of
+	// the same name can add one or take it back out.
+	Passed []string `json:",omitzero"`
 	// Pushed is the time of the queue's latest status on this commit.
 	Pushed time.Time
 	// Started is when CI began running the build: zero until it has, and always zero where

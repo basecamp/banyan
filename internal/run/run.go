@@ -224,11 +224,18 @@ func (q *Queue) Read() (*Read, error) {
 		}
 		b.Verdict, _ = github.Verdict(st, contexts)
 		for name, s := range st {
-			if s.State == queue.Failure && name != q.Status && !slices.Contains(contexts, name) && !strings.ContainsFunc(name, unicode.IsControl) {
+			if name == q.Status || slices.Contains(contexts, name) || strings.ContainsFunc(name, unicode.IsControl) {
+				continue
+			}
+			switch s.State {
+			case queue.Failure:
 				b.Failed = append(b.Failed, name)
+			case queue.Success:
+				b.Passed = append(b.Passed, name)
 			}
 		}
 		slices.Sort(b.Failed)
+		slices.Sort(b.Passed)
 		b.Pushed = st[q.Status].At
 		for _, c := range contexts {
 			s := st[c]
