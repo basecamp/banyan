@@ -28,7 +28,7 @@ def builds_row($batched):
     else "" end) |";
 def gap_row: "| Longest wait of a ready head with no landing | \(if .ready_gaps == null then "not measured" elif .longest_ready_gap_minutes == null then "none" else "\(.longest_ready_gap_minutes | n1) min, \(.longest_ready_gap_from | hm) to \(.longest_ready_gap_to | hm)" end) |";
 def red_row: "| Red candidates | \(if .red_candidates == null then "not measured" elif .red_candidates == 0 then "none" else "\(.red_candidates), holding \(.red_pull_requests | n1) pull requests; " + (if (.red_read_n // 0) > 0 then "failed job seen to read red \(.red_read_median_minutes | n1) min at the median over \(.red_read_n)" else "no failed job's time was recorded" end) end) |";
-def batched_target($repo): if $repo == "basecamp/hey-native-apps" then 0.5 else null end;
+def batched_target($repo): if $repo == "basecamp/hey-native-apps" then 0.6 else null end;
 def busiest_target($repo): if $repo == "basecamp/hey-native-apps" then 16 elif $repo == "basecamp/hey2" then 12 else null end;
 def backlog_judged: (.backlog_longest_minutes // 0) >= 60;
 def busiest_row($target; $day):
