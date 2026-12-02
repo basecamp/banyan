@@ -678,6 +678,9 @@ func main() {
 	var why []string // what the rule holds against this run
 
 	broken := invariants(mutant{plan: queue.Plan, verify: queue.Verify}, seeds/2)
+	for _, b := range invariants(mutant{plan: queue.Plan, verify: queue.Verify, unwaited: true}, 8) {
+		broken = append(broken, "where no build waits to begin, "+b)
+	}
 	if len(broken) > 0 {
 		why = append(why, fmt.Sprintf("%d invariants broken, the first in %s", len(broken), broken[0]))
 	}
