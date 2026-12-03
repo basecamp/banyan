@@ -67,7 +67,13 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	for sha := range theirs {
 		delete(red, sha)
 	}
-	left := brokeAndLeft(recs, builds, green, red, broken, confirmed)
+	fixed := map[queue.SHA][]int{}
+	for _, span := range spans {
+		for _, sha := range span.failedWithFix {
+			fixed[sha] = span.fixes
+		}
+	}
+	left := brokeAndLeft(recs, builds, green, red, fixed, broken, confirmed)
 	for k := range left {
 		broken[k] = true
 	}
@@ -374,17 +380,21 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 //
 // red holds no build of a red trunk, which is no evidence against the heads it held.
 //
+// A red whole build in fixed, one of a red trunk whose tree held its fix, is enough by itself
+// against a member but those fixes where it is the only member of that build that no build read
+// green and whose landing at that head was not confirmed, as the replay passes that tree.
+//
 // It leaves two things out. A head with a single failed build is never held guilty, even one
-// that failed alone. And it cannot tell a head from what it failed beside unless the record
-// ejected the other or the other failed alone twice and was never cleared, so where two heads
-// fail in the same builds and no other member of those builds did so, each shared red whole
-// build counts against both heads.
+// that failed alone, unless that build is in fixed. And it cannot tell a head from what it
+// failed beside unless the record ejected the other or the other failed alone twice and was
+// never cleared, so where two heads fail in the same builds and no other member of those builds
+// did so, each shared red whole build counts against both heads.
 //
 // The replay labels the pull request of any guilty head, these and those the record ejected,
 // again at the next head the record queues it at, as the replay's queue may have ejected it
 // there.
-func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, green, red map[queue.SHA]bool, ejected map[headKey]bool, confirmed [][]queue.Member) map[headKey]bool {
-	passed, landed, failed := map[headKey]bool{}, map[headKey]bool{}, map[headKey]int{}
+func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, green, red map[queue.SHA]bool, fixed map[queue.SHA][]int, ejected map[headKey]bool, confirmed [][]queue.Member) map[headKey]bool {
+	passed, landed, failed, convicted := map[headKey]bool{}, map[headKey]bool{}, map[headKey]int{}, map[headKey]bool{}
 	for _, members := range confirmed {
 		for _, m := range members {
 			landed[headKey{m.Number, m.Head}] = true
@@ -411,6 +421,11 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 			})
 			if evidence && !spared {
 				failed[k]++
+				sole := !slices.ContainsFunc(b.Chain, func(o queue.Member) bool {
+					other := headKey{o.Number, o.Head}
+					return other != k && !passed[other] && !landed[other]
+				})
+				convicted[k] = convicted[k] || fixed[sha] != nil && !slices.Contains(fixed[sha], m.Number) && sole
 			}
 		}
 	}
@@ -422,7 +437,7 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 	}
 	guilty := map[headKey]bool{}
 	for k, n := range failed {
-		if i, queued := last[k]; n >= 2 && !passed[k] && !landed[k] && !ejected[k] && queued && i+1 < len(recs) {
+		if i, queued := last[k]; (n >= 2 || convicted[k]) && !passed[k] && !landed[k] && !ejected[k] && queued && i+1 < len(recs) {
 			guilty[k] = true
 		}
 	}
@@ -431,18 +446,24 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 
 // redTrunk is a span in which the records read the trunk at one commit failing for its own
 // reason. Where fixes is set the span ends when one of them lands, which until gives as the
-// record that planned a landing the records confirmed, or the last record where none was.
+// record that planned a landing the records confirmed, or the last record where none was, and
+// failedWithFix is each build the records read red on that trunk, pushed at or after from and
+// before that landing, that held one of them at the head whose landing was confirmed.
 type redTrunk struct {
-	from, until time.Time
-	fixes       []int
+	from, until   time.Time
+	fixes         []int
+	failedWithFix []queue.SHA
 }
 
 // redTrunks is each span in which the records read the trunk itself red, with the builds that are
 // its, each true where a fix ends its span. A build is read green on a base where a record reads it green standing on it, and on the
 // base it was pushed on. The trunk at T is red where two probes of the bare trunk on T were read
 // red and no build read green on T was pushed between their pushes. It is red from the record
-// that made T the trunk, or from the push of the last build read green on T pushed before the
-// first of those probes where that is later. Its end is the first build read green on T pushed
+// that made T the trunk, or from the push of the red candidate the first of those probes is
+// evidence about where that is earlier: the latest pushed before that probe of that prefix whose
+// widest chain in the records holds T as a member's merge, unless a whole build other than T's own, pushed from then
+// until T became the trunk, was read green. It is red from the push of the last build read green on T
+// pushed before the first of those probes where that is later. Its end is the first build read green on T pushed
 // after the first of those probes: a candidate holding pull requests that go first in the record
 // that pushed it is their fix, and the span ends when one of them lands; any other ends it at
 // its push. Where no build on T was read green the span runs to the last record. A build is the
@@ -459,6 +480,12 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 	passedOn := map[queue.SHA]map[queue.SHA]bool{}
 	pushedIn := map[queue.SHA]int{}
 	pushedOn, shownOn := map[queue.SHA]queue.SHA{}, map[queue.SHA]queue.SHA{}
+	widest := map[queue.SHA]queue.Build{}
+	widen := func(b queue.Build) {
+		if w, seen := widest[b.SHA]; !seen || len(b.Chain) > len(w.Chain) {
+			widest[b.SHA] = b
+		}
+	}
 	pass := func(base, sha queue.SHA) {
 		if sha != base {
 			if passedOn[base] == nil {
@@ -480,6 +507,7 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 			if _, ok := shownOn[b.SHA]; !ok {
 				shownOn[b.SHA] = b.Base
 			}
+			widen(b)
 			if b.Verdict == queue.Success {
 				pass(b.Base, b.SHA)
 				greens = append(greens, b.SHA)
@@ -488,6 +516,9 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 		for _, a := range r.Actions {
 			if _, ok := became[a.SHA]; a.Do == "land" && !ok {
 				planned[a.SHA] = r.World.Now
+			}
+			if a.Do == "push" {
+				widen(a.Build)
 			}
 			if _, ok := pushedIn[a.Build.SHA]; a.Do == "push" && !ok {
 				pushedIn[a.Build.SHA], pushedOn[a.Build.SHA] = i, a.Build.Base
@@ -527,6 +558,14 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 			}
 			last := recs[len(recs)-1].World.Now
 			span, end := redTrunk{from: became[t], until: last}, last
+			if founded := foundedAt(failed, widest, pushes, failed[probes[i-1]].Of, t, first); !founded.IsZero() && founded.Before(span.from) &&
+				!slices.ContainsFunc(greens, func(sha queue.SHA) bool {
+					b := widest[sha]
+					return b.Kind != queue.Probe && sha != t && b.Tests() != t && !pushes[sha].Before(founded) && pushes[sha].Before(span.from)
+				}) {
+				span.from = founded
+			}
+			landedHeads := map[headKey]bool{}
 			var ends []queue.SHA
 			for sha := range passedOn[t] {
 				if pushes[sha].After(first) && pushes[sha].Before(last) {
@@ -544,20 +583,47 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 					if span.fixes != nil {
 						span.until = landedAfter(recs, confirmed, at, span.fixes)
 						end = span.until
+						for _, members := range confirmed[at:] {
+							for _, m := range members {
+								if slices.Contains(span.fixes, m.Number) {
+									landedHeads[headKey{m.Number, m.Head}] = true
+								}
+							}
+						}
 					}
 				}
 			}
-			spans = append(spans, span)
 			for sha, b := range failed {
 				fixed := slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return slices.Contains(span.fixes, m.Number) })
-				if b.Base == t && pushes[sha].Before(end) && !fixed {
+				switch {
+				case b.Base != t || !pushes[sha].Before(end):
+				case !fixed:
 					theirs[sha] = span.fixes != nil
+				case !pushes[sha].Before(span.from) &&
+					slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return landedHeads[headKey{m.Number, m.Head}] }):
+					span.failedWithFix = append(span.failedWithFix, sha)
 				}
 			}
+			slices.SortFunc(span.failedWithFix, byPush)
+			spans = append(spans, span)
 			break
 		}
 	}
 	return spans, theirs
+}
+
+// foundedAt is the push of the latest red candidate of that prefix whose widest chain in the
+// records holds the trunk's commit as a member's merge, pushed before then, or zero where the
+// records read none.
+func foundedAt(failed, widest map[queue.SHA]queue.Build, pushes map[queue.SHA]time.Time, of, trunk queue.SHA, before time.Time) time.Time {
+	var founded time.Time
+	for sha, b := range failed {
+		if pushed := pushes[sha]; b.Kind == queue.Candidate && b.Tests() == of && pushed.After(founded) && pushed.Before(before) &&
+			slices.ContainsFunc(widest[sha].Chain, func(m queue.Member) bool { return m.Merge == trunk }) {
+			founded = pushed
+		}
+	}
+	return founded
 }
 
 // fixesIn is the pull requests going first in the record at that index that the candidate it

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -536,6 +537,66 @@ func TestReplayHoldsTheRedBuildsWithoutTheFixTheTrunksUntilItLands(t *testing.T)
 	}
 }
 
+// redTrunkMember is the pull request at its head as a member of a build of the red trunk.
+func redTrunkMember(n int) queue.Member {
+	return queue.Member{Number: n, Head: replayPR(n).Head, Merge: queue.SHA(fmt.Sprint("m", n))}
+}
+
+// leavesAfterARedBuildOfTheRedTrunk is fixedRedTrunkDay with one build of those members on T,
+// pushed at pushed, or with no push time where pushed is negative, and read red at read, and #3
+// leaving at 60m where leaves says so.
+func leavesAfterARedBuildOfTheRedTrunk(kind queue.Kind, pushed, read int, leaves bool, members ...queue.Member) []queue.Recording {
+	recs := fixedRedTrunkDay()
+	b := queue.Build{SHA: "batch", Kind: kind, Base: "T", Chain: members, Verdict: queue.Failure}
+	if pushed >= 0 {
+		b.Pushed = replayStart.Add(time.Duration(pushed) * time.Minute)
+	}
+	recs = sortedByTime(append(recs, recordAt(recs, read, b)))
+	for i := range recs {
+		if leaves && recs[i].World.Now.After(replayStart.Add(60*time.Minute)) {
+			recs[i].World.PRs = slices.DeleteFunc(slices.Clone(recs[i].World.PRs), func(p queue.PR) bool { return p.Number == 3 })
+		}
+	}
+	return recs
+}
+
+func TestReplayHoldsGuiltyAHeadThatLeftAfterARedBuildOfTheRedTrunkHoldingItsFix(t *testing.T) {
+	fix, three, four := redTrunkMember(2), redTrunkMember(3), redTrunkMember(4)
+	olderFix := queue.Member{Number: 2, Head: "older", Merge: "m2"}
+	for _, tc := range []struct {
+		name          string
+		kind          queue.Kind
+		pushed, read  int
+		leaves        bool
+		members       []queue.Member
+		olderFixGreen bool
+		guilty        bool
+	}{
+		{"beside the fix", queue.Candidate, 45, 48, true, []queue.Member{fix, three}, false, true},
+		{"a check beside the fix", queue.Check, 45, 48, true, []queue.Member{fix, three}, false, true},
+		{"without the fix", queue.Candidate, 45, 48, true, []queue.Member{three, four}, false, false},
+		{"a probe beside the fix", queue.Probe, 45, 48, true, []queue.Member{fix, three}, false, false},
+		{"beside the fix, and still queued at that head", queue.Candidate, 45, 48, false, []queue.Member{fix, three}, false, false},
+		{"beside the fix, pushed after it landed", queue.Candidate, 75, 78, true, []queue.Member{fix, three}, false, false},
+		{"beside the fix and a breaker that stays queued", queue.Candidate, 45, 48, true, []queue.Member{fix, three, four}, false, false},
+		{"beside an older head of the fix", queue.Candidate, 45, 48, true, []queue.Member{olderFix, three}, true, false},
+		{"beside the fix, pushed before the red trunk began", queue.Candidate, 5, 48, true, []queue.Member{fix, three}, false, false},
+		{"beside the fix, with no push time", queue.Candidate, -1, 48, true, []queue.Member{fix, three}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := leavesAfterARedBuildOfTheRedTrunk(tc.kind, tc.pushed, tc.read, tc.leaves, tc.members...)
+			if tc.olderFixGreen {
+				green := queue.Build{SHA: "older-fix", Kind: queue.Check, Base: "t0", Chain: []queue.Member{olderFix}, Pushed: replayStart.Add(time.Minute), Verdict: queue.Success}
+				recs = sortedByTime(append(recs, recordAt(recs, 3, green)))
+			}
+			_, w, _ := replayWindow(t, recs, 100)
+			if guilty := heldGuilty(w, 3, replayPR(3).Head); guilty != tc.guilty || heldGuilty(w, 2, replayPR(2).Head) || heldGuilty(w, 4, replayPR(4).Head) {
+				t.Fatalf("#3 held guilty %v, want %v; #2 %v, #4 %v", guilty, tc.guilty, heldGuilty(w, 2, replayPR(2).Head), heldGuilty(w, 4, replayPR(4).Head))
+			}
+		})
+	}
+}
+
 func TestReplayPlaysARedTrunkWhoseFixsLandingTheRecordsRefused(t *testing.T) {
 	recs := fixedRedTrunkDay()
 	queued := slices.Clone(readAt(recs, 70).World.PRs)
@@ -599,5 +660,97 @@ func TestRedTrunkFailsATreeWithoutTheFixStillRunningWhenTheFixLands(t *testing.T
 	}
 	if s.builds[one].Verdict != queue.Failure {
 		t.Fatalf("a tree without the fix pushed before it landed read %d", s.builds[one].Verdict)
+	}
+}
+
+// redCandidate is an attempt on t0 of #1, whose merge becomes the trunk, and n, whose merge is
+// the prefix of, pushed at pushed and read with that verdict at read, standing on T with n alone
+// where the trunk has moved by then.
+type redCandidate struct {
+	sha, of      queue.SHA
+	n            int
+	pushed, read int
+	verdict      queue.Verdict
+}
+
+func withRedCandidates(recs []queue.Recording, candidates ...redCandidate) []queue.Recording {
+	for _, c := range candidates {
+		b := queue.Build{SHA: c.sha, Base: "t0", Pushed: replayStart.Add(time.Duration(c.pushed) * time.Minute),
+			Chain: []queue.Member{{Number: 1, Head: replayPR(1).Head, Merge: "T"}, {Number: c.n, Head: replayPR(c.n).Head, Merge: c.of}}}
+		push := recordAt(recs, c.pushed, queue.Build{})
+		push.World.Builds, push.Actions = nil, []queue.Action{{Do: "push", Build: b}}
+		b.Verdict = c.verdict
+		recs = sortedByTime(append(recs, push))
+		read := recordAt(recs, c.read, b)
+		if read.World.Trunk == "T" {
+			read.World.Builds[0].Base, read.World.Builds[0].Chain = "T", b.Chain[1:]
+		}
+		recs = sortedByTime(append(recs, read))
+	}
+	return recs
+}
+
+func TestReplayStartsARedTrunkAtThePushOfTheCandidateWhoseRoundsFoundIt(t *testing.T) {
+	recs := withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 5, 8, queue.Failure})
+	if found, want := foundSpans(recs), []foundSpan{{5 * time.Minute, 70 * time.Minute, []int{2}}}; !reflect.DeepEqual(found, want) {
+		t.Fatalf("spans %v, want %v", found, want)
+	}
+	_, w, _ := replayWindow(t, recs, 100)
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	if s.prs[1] == nil || !s.red("begun", map[int]bool{1: true, 3: true}, 7*time.Minute) {
+		t.Fatalf("a tree of the trunk's commit without the fix begun after the founding candidate's push and before the trunk moved read green; episodes %v", w.episodes)
+	}
+}
+
+func TestReplayStartsARedTrunkAtTheFoundingPushOnlyWhereTheRecordsShowIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		day  func() []queue.Recording
+		from int
+	}{
+		{"an errored first attempt, and a retry pushed before the trunk moved", func() []queue.Recording {
+			return withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 2, 5, queue.Error}, redCandidate{"retry", "red", 3, 6, 15, queue.Failure})
+		}, 6},
+		{"an errored first attempt, and a retry pushed after the trunk moved", func() []queue.Recording {
+			return withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 2, 5, queue.Error}, redCandidate{"retry", "red", 3, 11, 15, queue.Failure})
+		}, 10},
+		{"a founder pushed after the trunk moved", func() []queue.Recording {
+			return withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 11, 14, queue.Failure})
+		}, 10},
+		{"a green whole build pushed between the founder and the trunk moving", func() []queue.Recording {
+			recs := withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 5, 8, queue.Failure})
+			green := queue.Build{SHA: "green", Kind: queue.Check, Base: "t0", Chain: []queue.Member{redTrunkMember(4)}, Pushed: replayStart.Add(7 * time.Minute), Verdict: queue.Success}
+			return sortedByTime(append(recs, recordAt(recs, 9, green)))
+		}, 10},
+		{"a green probe of the bare old trunk pushed between the founder and the trunk moving", func() []queue.Recording {
+			recs := withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 5, 8, queue.Failure})
+			green := queue.Build{SHA: "bare", Kind: queue.Probe, Base: "t0", Round: 1, Of: "red", Pushed: replayStart.Add(7 * time.Minute), Verdict: queue.Success}
+			return sortedByTime(append(recs, recordAt(recs, 9, green)))
+		}, 5},
+		{"the trunk's own green build pushed between the founder and the trunk moving", func() []queue.Recording {
+			recs := fixedRedTrunkDay()
+			recs[0].Actions = nil
+			for i := range recs {
+				for j, b := range recs[i].World.Builds {
+					if b.SHA == "T" {
+						recs[i].World.Builds[j].Pushed = replayStart.Add(7 * time.Minute)
+					}
+				}
+			}
+			return withRedCandidates(recs, redCandidate{"red", "red", 3, 5, 8, queue.Failure})
+		}, 5},
+		{"two probes evidence about different candidates", func() []queue.Recording {
+			recs := fixedRedTrunkDay()
+			readAt(recs, 45).World.Builds[0].Of = "other"
+			readAt(recs, 35).Actions[0].Build.Of = "other"
+			return withRedCandidates(recs, redCandidate{"red", "red", 3, 5, 8, queue.Failure}, redCandidate{"other", "other", 4, 3, 6, queue.Failure})
+		}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if found, want := foundSpans(tc.day()), []foundSpan{{time.Duration(tc.from) * time.Minute, 70 * time.Minute, []int{2}}}; !reflect.DeepEqual(found, want) {
+				t.Fatalf("spans %v, want %v", found, want)
+			}
+		})
 	}
 }
