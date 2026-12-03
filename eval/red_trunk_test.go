@@ -645,3 +645,21 @@ func TestRedTrunkFailsATreeWithoutTheFixStillRunningWhenTheFixLands(t *testing.T
 		t.Fatalf("a tree without the fix pushed before it landed read %d", s.builds[one].Verdict)
 	}
 }
+
+func TestReplayStartsARedTrunkAtThePushOfTheCandidateWhoseRoundsFoundIt(t *testing.T) {
+	recs := fixedRedTrunkDay()
+	founding := queue.Build{SHA: "red", Base: "t0", Pushed: replayStart.Add(5 * time.Minute), Verdict: queue.Failure,
+		Chain: []queue.Member{{Number: 1, Head: replayPR(1).Head, Merge: "T"}, {Number: 3, Head: replayPR(3).Head, Merge: "red"}}}
+	pushed := recordAt(recs, 5, queue.Build{})
+	pushed.World.Builds, pushed.Actions = nil, []queue.Action{{Do: "push", Build: founding}}
+	recs = sortedByTime(append(recs, pushed, recordAt(recs, 8, founding)))
+	if found, want := foundSpans(recs), []foundSpan{{5 * time.Minute, 70 * time.Minute, []int{2}}}; !reflect.DeepEqual(found, want) {
+		t.Fatalf("spans %v, want %v", found, want)
+	}
+	_, w, _ := replayWindow(t, recs, 100)
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	if !s.red("begun", map[int]bool{3: true}, 7*time.Minute) {
+		t.Fatalf("a tree without the fix begun after the founding candidate's push and before the trunk moved read green; episodes %v", w.episodes)
+	}
+}

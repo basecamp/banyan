@@ -454,8 +454,9 @@ type redTrunk struct {
 // its, each true where a fix ends its span. A build is read green on a base where a record reads it green standing on it, and on the
 // base it was pushed on. The trunk at T is red where two probes of the bare trunk on T were read
 // red and no build read green on T was pushed between their pushes. It is red from the record
-// that made T the trunk, or from the push of the last build read green on T pushed before the
-// first of those probes where that is later. Its end is the first build read green on T pushed
+// that made T the trunk, or from the push of the red candidate the first of those probes is
+// evidence about where that is earlier, and from the push of the last build read green on T
+// pushed before the first of those probes where that is later. Its end is the first build read green on T pushed
 // after the first of those probes: a candidate holding pull requests that go first in the record
 // that pushed it is their fix, and the span ends when one of them lands; any other ends it at
 // its push. Where no build on T was read green the span runs to the last record. A build is the
@@ -540,6 +541,9 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 			}
 			last := recs[len(recs)-1].World.Now
 			span, end := redTrunk{from: became[t], until: last}, last
+			if founded := pushes[failed[probes[i-1]].Of]; !founded.IsZero() && founded.Before(span.from) {
+				span.from = founded
+			}
 			var ends []queue.SHA
 			for sha := range passedOn[t] {
 				if pushes[sha].After(first) && pushes[sha].Before(last) {
