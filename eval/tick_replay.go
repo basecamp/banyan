@@ -67,7 +67,13 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	for sha := range theirs {
 		delete(red, sha)
 	}
-	left := brokeAndLeft(recs, builds, green, red, broken, confirmed)
+	fixed := map[queue.SHA][]int{}
+	for _, span := range spans {
+		for _, sha := range span.failedWithFix {
+			fixed[sha] = span.fixes
+		}
+	}
+	left := brokeAndLeft(recs, builds, green, red, fixed, broken, confirmed)
 	for k := range left {
 		broken[k] = true
 	}
@@ -374,17 +380,20 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 //
 // red holds no build of a red trunk, which is no evidence against the heads it held.
 //
+// A red whole build in fixed, one of a red trunk whose tree held its fix, is enough by itself
+// against each of its members but those fixes, as the replay passes that tree.
+//
 // It leaves two things out. A head with a single failed build is never held guilty, even one
-// that failed alone. And it cannot tell a head from what it failed beside unless the record
-// ejected the other or the other failed alone twice and was never cleared, so where two heads
-// fail in the same builds and no other member of those builds did so, each shared red whole
-// build counts against both heads.
+// that failed alone, unless that build is in fixed. And it cannot tell a head from what it
+// failed beside unless the record ejected the other or the other failed alone twice and was
+// never cleared, so where two heads fail in the same builds and no other member of those builds
+// did so, each shared red whole build counts against both heads.
 //
 // The replay labels the pull request of any guilty head, these and those the record ejected,
 // again at the next head the record queues it at, as the replay's queue may have ejected it
 // there.
-func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, green, red map[queue.SHA]bool, ejected map[headKey]bool, confirmed [][]queue.Member) map[headKey]bool {
-	passed, landed, failed := map[headKey]bool{}, map[headKey]bool{}, map[headKey]int{}
+func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, green, red map[queue.SHA]bool, fixed map[queue.SHA][]int, ejected map[headKey]bool, confirmed [][]queue.Member) map[headKey]bool {
+	passed, landed, failed, convicted := map[headKey]bool{}, map[headKey]bool{}, map[headKey]int{}, map[headKey]bool{}
 	for _, members := range confirmed {
 		for _, m := range members {
 			landed[headKey{m.Number, m.Head}] = true
@@ -411,6 +420,7 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 			})
 			if evidence && !spared {
 				failed[k]++
+				convicted[k] = convicted[k] || fixed[sha] != nil && !slices.Contains(fixed[sha], m.Number)
 			}
 		}
 	}
@@ -422,7 +432,7 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 	}
 	guilty := map[headKey]bool{}
 	for k, n := range failed {
-		if i, queued := last[k]; n >= 2 && !passed[k] && !landed[k] && !ejected[k] && queued && i+1 < len(recs) {
+		if i, queued := last[k]; (n >= 2 || convicted[k]) && !passed[k] && !landed[k] && !ejected[k] && queued && i+1 < len(recs) {
 			guilty[k] = true
 		}
 	}
@@ -431,10 +441,13 @@ func brokeAndLeft(recs []queue.Recording, builds map[queue.SHA]queue.Build, gree
 
 // redTrunk is a span in which the records read the trunk at one commit failing for its own
 // reason. Where fixes is set the span ends when one of them lands, which until gives as the
-// record that planned a landing the records confirmed, or the last record where none was.
+// record that planned a landing the records confirmed, or the last record where none was, and
+// failedWithFix is each build the records read red on that trunk, pushed before that
+// landing, that held one of them.
 type redTrunk struct {
-	from, until time.Time
-	fixes       []int
+	from, until   time.Time
+	fixes         []int
+	failedWithFix []queue.SHA
 }
 
 // redTrunks is each span in which the records read the trunk itself red, with the builds that are
@@ -547,13 +560,18 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 					}
 				}
 			}
-			spans = append(spans, span)
 			for sha, b := range failed {
 				fixed := slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return slices.Contains(span.fixes, m.Number) })
-				if b.Base == t && pushes[sha].Before(end) && !fixed {
+				switch {
+				case b.Base != t || !pushes[sha].Before(end):
+				case !fixed:
 					theirs[sha] = span.fixes != nil
+				default:
+					span.failedWithFix = append(span.failedWithFix, sha)
 				}
 			}
+			slices.SortFunc(span.failedWithFix, byPush)
+			spans = append(spans, span)
 			break
 		}
 	}

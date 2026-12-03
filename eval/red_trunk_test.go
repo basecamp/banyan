@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -533,6 +534,49 @@ func TestReplayHoldsTheRedBuildsWithoutTheFixTheTrunksUntilItLands(t *testing.T)
 	_, w, _ := replayWindow(t, recs, 100)
 	if w.unblamedRedCandidates != 1 || w.candidatesWithoutCulprit != 3 {
 		t.Fatalf("unblamed red candidates %d of %d", w.unblamedRedCandidates, w.candidatesWithoutCulprit)
+	}
+}
+
+// leavesAfterARedBuildOfTheRedTrunk is fixedRedTrunkDay with one build of those pull requests on
+// T, pushed at pushed and read red three minutes later, and #3 leaving at 60m where leaves says
+// so.
+func leavesAfterARedBuildOfTheRedTrunk(kind queue.Kind, pushed int, leaves bool, numbers ...int) []queue.Recording {
+	recs := fixedRedTrunkDay()
+	b := queue.Build{SHA: "red", Kind: kind, Base: "T", Pushed: replayStart.Add(time.Duration(pushed) * time.Minute), Verdict: queue.Failure}
+	for _, n := range numbers {
+		b.Chain = append(b.Chain, queue.Member{Number: n, Head: replayPR(n).Head, Merge: queue.SHA(fmt.Sprint("m", n))})
+	}
+	recs = sortedByTime(append(recs, recordAt(recs, pushed+3, b)))
+	for i := range recs {
+		if leaves && recs[i].World.Now.After(replayStart.Add(60*time.Minute)) {
+			recs[i].World.PRs = slices.DeleteFunc(slices.Clone(recs[i].World.PRs), func(p queue.PR) bool { return p.Number == 3 })
+		}
+	}
+	return recs
+}
+
+func TestReplayHoldsGuiltyAHeadThatLeftAfterARedBuildOfTheRedTrunkHoldingItsFix(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    queue.Kind
+		pushed  int
+		leaves  bool
+		numbers []int
+		guilty  bool
+	}{
+		{"beside the fix", queue.Candidate, 45, true, []int{2, 3}, true},
+		{"a check beside the fix", queue.Check, 45, true, []int{2, 3}, true},
+		{"without the fix", queue.Candidate, 45, true, []int{3, 4}, false},
+		{"a probe beside the fix", queue.Probe, 45, true, []int{2, 3}, false},
+		{"beside the fix, and still queued at that head", queue.Candidate, 45, false, []int{2, 3}, false},
+		{"beside the fix, pushed after it landed", queue.Candidate, 75, true, []int{2, 3}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, w, _ := replayWindow(t, leavesAfterARedBuildOfTheRedTrunk(tc.kind, tc.pushed, tc.leaves, tc.numbers...), 100)
+			if guilty := heldGuilty(w, 3, replayPR(3).Head); guilty != tc.guilty || heldGuilty(w, 2, replayPR(2).Head) || heldGuilty(w, 4, replayPR(4).Head) {
+				t.Fatalf("#3 held guilty %v, want %v; #2 %v, #4 %v", guilty, tc.guilty, heldGuilty(w, 2, replayPR(2).Head), heldGuilty(w, 4, replayPR(4).Head))
+			}
+		})
 	}
 }
 
