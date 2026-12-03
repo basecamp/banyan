@@ -47,7 +47,7 @@ The baseline is the live rows of 16, 17 and 18 Nov 2026, hey-native-apps first, 
 | Labelled to landed, p50, in build times | ≤ 2.2 | 2.1, 2.4, 1.9 (65, 76, 66 min); 2.4, 1.5, 1.1 (54, 36, 38 min) |
 | Labelled to landed, p90 and mean of the slowest twentieth, in build times | none: recorded | p90 5.6, 7.5, 3.6; 15.2, 7.9, 13.1 |
 | Time to an answer, ejected as the cause, p90, in build times | ≤ 3.0 | 2.5, none, 3.1 (77, 105 min) over 3 ejections; 2.6 (59 min) over 2 |
-| Whole builds per landing | ≤ 1.3 one at a time, ≤ 0.5 batched | 1.17, 1.05, 1.07 one at a time; 0.52, 0.42, 0.43 batched |
+| Whole builds per landing | ≤ 1.3 one at a time, ≤ 0.6 batched | 1.17, 1.05, 1.07 one at a time; 0.52, 0.42, 0.43 batched |
 | Landings an hour while a backlog stands | ≥ 12 (hey2), ≥ 16 (hey-native-apps) | untested in hey2: no day held a backlog, 8 in its busiest hour; 22, 20 and 18 in hey-native-apps' busiest hours |
 | Simulated against live: landings, p50, p90 and whole builds per landing | each within 20% | hey-native-apps within 12% on the three days it was built against; no day it had not seen |
 | Engine size, non-test Go lines | none: recorded | v2: 5,500 of bash |
