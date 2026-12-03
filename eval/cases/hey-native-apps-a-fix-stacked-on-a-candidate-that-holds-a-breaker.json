@@ -1,0 +1,8 @@
+{
+  "story": "hey-native-apps, 2026-12-01. A pull request labelled to go first went out in one candidate with ordinary ones, two minutes before the trunk's own tip read failing. The candidate went red and stayed as the chain. The trunk's fix was labelled first three hours later and was only ever built on top of that chain, where an ordinary pull request broke the build, and on a failing trunk nobody is taken out: the trunk stayed red until a person took the breaking one out of the queue. Here the trunk is red from the start until #104 lands, and #1's candidate fails on it. Half an hour in, before the trunk's tip reads failing, the ordinary #102, which breaks the build, and #103, labelled first, go out together. The fix #104 is labelled first an hour in. #102 leaves as the culprit, and the rest land.",
+  "build": 20,
+  "prs": [{"number": 1, "at": 0}, {"number": 102, "at": 30, "breaks": true}, {"number": 103, "at": 30, "first": true}, {"number": 104, "at": 60, "first": true}],
+  "red": [{"at": 0, "fixes": [104]}],
+  "ejected": [102],
+  "open": true
+}

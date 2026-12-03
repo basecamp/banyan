@@ -1,0 +1,8 @@
+{
+  "story": "hey-native-apps, 2026-12-02. The trunk's own tip was failing, so the queue built only pull requests labelled to go first. The trunk's fix was labelled first and went out in one candidate with another labelled first that did not pass. The candidate failed, every pull request the queue may build was already in it, and it built nothing more: the trunk stayed red until a person took the other one's label off. Here the trunk is red from the start until #103 lands, and #1's candidate fails on it. Half an hour in, before the trunk's tip reads failing, #102, which breaks the build, and the fix #103 are labelled first and go out together; their candidate fails once the tip does. #102 leaves as the culprit, and the rest land.",
+  "build": 20,
+  "prs": [{"number": 1, "at": 0}, {"number": 102, "at": 30, "first": true, "breaks": true}, {"number": 103, "at": 30, "first": true}],
+  "red": [{"at": 0, "fixes": [103]}],
+  "ejected": [102],
+  "open": true
+}

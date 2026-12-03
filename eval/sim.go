@@ -88,6 +88,7 @@ type Queued struct {
 	Breaks   bool
 	Clash    int
 	Conflict bool
+	First    bool
 }
 
 // Episode turns the trunk red from At. A plain one heals by itself after For, as a clock or
@@ -229,7 +230,7 @@ func (s *Sim) queue() {
 			continue
 		}
 		p := &simPR{arrived: s.now, ready: s.now, back: never, queued: true, breaks: q.Breaks, clash: q.Clash, conflict: q.Conflict}
-		p.Number, p.Head = q.Number, fmt.Sprintf("head%d", q.Number)
+		p.Number, p.Head, p.First = q.Number, fmt.Sprintf("head%d", q.Number), q.First
 		p.Queued, p.Checks = s.epoch.Add(s.now), queue.Success
 		if s.shape.Stop > 0 {
 			p.arrived, p.ready, p.Queued = q.At, q.At, s.epoch.Add(q.At)
