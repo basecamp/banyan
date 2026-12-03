@@ -723,6 +723,11 @@ func TestReplayStartsARedTrunkAtTheFoundingPushOnlyWhereTheRecordsShowIt(t *test
 			green := queue.Build{SHA: "green", Kind: queue.Check, Base: "t0", Chain: []queue.Member{redTrunkMember(4)}, Pushed: replayStart.Add(7 * time.Minute), Verdict: queue.Success}
 			return sortedByTime(append(recs, recordAt(recs, 9, green)))
 		}, 10},
+		{"a green probe of the bare old trunk pushed between the founder and the trunk moving", func() []queue.Recording {
+			recs := withRedCandidates(fixedRedTrunkDay(), redCandidate{"red", "red", 3, 5, 8, queue.Failure})
+			green := queue.Build{SHA: "bare", Kind: queue.Probe, Base: "t0", Round: 1, Of: "red", Pushed: replayStart.Add(7 * time.Minute), Verdict: queue.Success}
+			return sortedByTime(append(recs, recordAt(recs, 9, green)))
+		}, 5},
 		{"the trunk's own green build pushed between the founder and the trunk moving", func() []queue.Recording {
 			recs := fixedRedTrunkDay()
 			recs[0].Actions = nil

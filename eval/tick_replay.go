@@ -482,7 +482,7 @@ func redTrunks(recs []queue.Recording) ([]redTrunk, map[queue.SHA]bool) {
 	pushedOn, shownOn := map[queue.SHA]queue.SHA{}, map[queue.SHA]queue.SHA{}
 	widest := map[queue.SHA]queue.Build{}
 	widen := func(b queue.Build) {
-		if len(b.Chain) > len(widest[b.SHA].Chain) {
+		if w, seen := widest[b.SHA]; !seen || len(b.Chain) > len(w.Chain) {
 			widest[b.SHA] = b
 		}
 	}
