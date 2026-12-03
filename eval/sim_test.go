@@ -46,6 +46,27 @@ func TestCases(t *testing.T) {
 	}
 }
 
+func TestTwoFixesLabelledAtOnceLandPastOneSlotOfOne(t *testing.T) {
+	played := 0
+	for _, c := range cases() {
+		if c.Name != "two-fixes-that-pass-only-together-labelled-at-once" {
+			continue
+		}
+		for _, cfg := range caseConfigs() {
+			if cfg.Slots == 1 && cfg.MaxBatch == 1 {
+				continue
+			}
+			played++
+			for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+				t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+			}
+		}
+	}
+	if played == 0 {
+		t.Error("the case was not played under any configuration")
+	}
+}
+
 func TestOpenCases(t *testing.T) {
 	all := escapes(mutant{plan: queue.Plan, verify: queue.Verify})
 	for _, e := range all {
