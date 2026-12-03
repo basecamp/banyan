@@ -1,0 +1,7 @@
+{
+  "story": "Three pull requests labelled to go first each mend one of three ways the trunk fails, so a tree passes only holding all three. A queue that builds each alone, then the first two together and drops that tree once it fails, never builds all three. Here the trunk is red from the start, #1's candidate fails on it, and the trunk's own tip reads failing about forty minutes in. #101, #102 and #103 are labelled first an hour in, once the queue builds only pull requests labelled first. Nobody is taken out, and all four land.",
+  "build": 20,
+  "prs": [{"number": 1, "at": 0}, {"number": 101, "at": 60, "first": true}, {"number": 102, "at": 60, "first": true}, {"number": 103, "at": 60, "first": true}],
+  "red": [{"at": 0, "fixes": [101]}, {"at": 0, "fixes": [102]}, {"at": 0, "fixes": [103]}],
+  "ejected": []
+}
