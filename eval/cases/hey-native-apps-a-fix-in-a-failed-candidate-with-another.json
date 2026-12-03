@@ -3,6 +3,5 @@
   "build": 20,
   "prs": [{"number": 1, "at": 0}, {"number": 102, "at": 30, "first": true, "breaks": true}, {"number": 103, "at": 30, "first": true}],
   "red": [{"at": 0, "fixes": [103]}],
-  "ejected": [102],
-  "open": true
+  "ejected": [102]
 }
