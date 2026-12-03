@@ -1722,6 +1722,7 @@ var (
 	breaks   = pullSpec{Breaks: true}
 	conflict = pullSpec{Conflict: true}
 	hold     = pullSpec{Hold: true}
+	fix      = pullSpec{First: true}
 )
 
 func clash(n int) pullSpec            { return pullSpec{Clash: n} }
@@ -1745,6 +1746,7 @@ func defaultWorlds() []checkWorld {
 	bMove := bounds{Moves: 1, Outside: 1, Stale: 1, MaxStates: 5000}
 	bSolo := bounds{Flakes: 1, Lost: 1, Timeouts: 1, Episodes: 1, Moves: 1, Outside: 1, Crashes: 1, Stale: 1, MaxStates: 6000}
 	b4 := bounds{Flakes: 1, Lost: 1, Timeouts: 1, Episodes: 1, MaxStates: 4000}
+	bRed := bounds{Episodes: 1, MaxStates: 6000}
 
 	worlds := []checkWorld{
 		{"1 PR all hazards (good)", cfg1, pulls(good), false, false, bSolo},
@@ -1780,6 +1782,13 @@ func defaultWorlds() []checkWorld {
 		checkWorld{"2 PRs silent CI (good+breaks)", cfg2, pulls(good, breaks), true, false, bCI},
 		checkWorld{"2 PRs cancels (good+breaks)", cfg2c, pulls(good, breaks), false, false, bCrash},
 	)
+	for _, cfg := range []queue.Config{cfg1, cfg2, cfg3p} {
+		dial := fmt.Sprintf("%d of %d, probes %v", cfg.Slots, cfg.MaxBatch, cfg.Probes)
+		worlds = append(worlds,
+			checkWorld{"2 PRs red trunk (fix+fix, " + dial + ")", cfg, pulls(fix, fix), false, false, bRed},
+			checkWorld{"2 PRs red trunk (breaks+fix, " + dial + ")", cfg, pulls(breaks, fix), false, false, bRed},
+		)
+	}
 
 	worlds = append(worlds, keepWorlds()...)
 
