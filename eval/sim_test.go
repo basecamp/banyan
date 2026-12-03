@@ -517,3 +517,29 @@ func TestKeepSimCrashMarksLandingBeforeALaterAction(t *testing.T) {
 		t.Fatal("no crash continued past the landing")
 	}
 }
+
+func TestOnlyAnOpenCaseTheQueueHandlesHasItsMarkComeOff(t *testing.T) {
+	for _, c := range []struct {
+		all     []escape
+		line    string
+		handled []string
+	}{
+		{nil, "open cases: 0 still open []", nil},
+		{[]escape{{"stalls", "the queue did not drain"}}, "open cases: 1 still open [stalls]", nil},
+		{[]escape{{"handled", ""}}, "open cases: 0 still open []", []string{"handled"}},
+		{[]escape{{"stalls", "the queue did not drain"}, {"handled", ""}, {"waits", "nobody landed"}}, "open cases: 2 still open [stalls waits]", []string{"handled"}},
+	} {
+		line, handled := openReport(c.all)
+		if line != c.line {
+			t.Errorf("%v reports %q, want %q", c.all, line, c.line)
+		}
+		if len(handled) != len(c.handled) {
+			t.Fatalf("%v has %d marks to come off, want %d: %v", c.all, len(handled), len(c.handled), handled)
+		}
+		for i, name := range c.handled {
+			if !strings.Contains(handled[i], "case "+name+" is no longer open") {
+				t.Errorf("%v says %q of %s", c.all, handled[i], name)
+			}
+		}
+	}
+}
