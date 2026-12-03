@@ -370,7 +370,8 @@ func TestDailyRowGivesTheFourHoursBeforeItsWindow(t *testing.T) {
 	}
 
 	md, _ := os.ReadFile(filepath.Join(rows, "2026-11-18.md"))
-	if !strings.HasSuffix(string(md), "`aaaaaaaaaaaa`, and 0 comments.\n\n"+beforeBlock) || !strings.Contains(string(md), "\n**Tripwires:** waits of a ready head were not measured; wrong ejections were not measured.\n") {
+	if !strings.HasSuffix(string(md), "`aaaaaaaaaaaa`, and 0 comments.\n\n"+beforeBlock) || !strings.Contains(string(md), "\n**Tripwires:** waits of a ready head were not measured; 1 wait(s) over 90 minutes of a ready head with no landing, in the four hours before the window; "+
+		"wrong ejections were not measured; 3 wrong ejection(s), in the four hours before the window; 2 landing(s) after an ejection could not be checked for a wrong one, in the four hours before the window.\n") {
 		t.Fatalf("the row reads:\n%s", md)
 	}
 
@@ -404,25 +405,48 @@ func TestDailyRowFetchesTheRecordsBothWindowsReadBackOver(t *testing.T) {
 	}
 }
 
-func TestDailyRowTripsOnTheDayAloneNotTheFourHoursBefore(t *testing.T) {
-	clean := `,"builds_per_landing":0.5,"passing_candidates_thrown_away":0,"ready_gaps_over_90":0,"queue_added_p50_minutes":1,"wrong_ejections":0`
-	breach := `,"builds_per_landing":0.5,"passing_candidates_thrown_away":5,"ready_gaps_over_90":0,"queue_added_p50_minutes":9,"wrong_ejections":0`
+func TestDailyRowTripsOnWaitsWrongEjectionsAndCandidatesThrownAwayOverTheFourHoursBeforeToo(t *testing.T) {
+	const (
+		quiet  = `,"landed":2,"builds_per_landing":0.5,"passing_candidates_thrown_away":0,"ready_gaps_over_90":0,"queue_added_p50_minutes":1,"wrong_ejections":0`
+		thrown = `,"landed":2,"builds_per_landing":0.5,"passing_candidates_thrown_away":2,"ready_gaps_over_90":0,"queue_added_p50_minutes":1,"wrong_ejections":0`
+		waited = `,"landed":2,"builds_per_landing":0.5,"passing_candidates_thrown_away":0,"ready_gaps_over_90":1,"queue_added_p50_minutes":1,"wrong_ejections":1,"unchecked":1`
+		slow   = `,"landed":2,"builds_per_landing":0.5,"passing_candidates_thrown_away":5,"ready_gaps_over_90":0,"queue_added_p50_minutes":9,"wrong_ejections":0`
+	)
 	for _, c := range []struct {
-		day, trips string
+		name, day, before string
+		ticks             string
+		trips             string
 	}{
-		{clean, "No tripwire breached."},
-		{breach, "**Tripwires:** minutes the queue adds at the median is 9, over 6; 5 passing candidates thrown away unlanded, over 3."},
+		{"nothing in either", quiet, quiet, "1", "No tripwire breached."},
+		{"a wait, wrong ejections and candidates thrown away in the four hours alone", quiet, beforeLive, "1",
+			"**Tripwires:** 1 wait(s) over 90 minutes of a ready head with no landing, in the four hours before the window; " +
+				"5 passing candidates thrown away unlanded, over 3, in the four hours before the window; 3 wrong ejection(s), in the four hours before the window; " +
+				"2 landing(s) after an ejection could not be checked for a wrong one, in the four hours before the window."},
+		{"some in each", waited, beforeLive, "1",
+			"**Tripwires:** 2 wait(s) over 90 minutes of a ready head with no landing, 1 of them in the four hours before the window; " +
+				"5 passing candidates thrown away unlanded, over 3, in the four hours before the window; 4 wrong ejection(s), 3 of them in the four hours before the window; " +
+				"3 landing(s) after an ejection could not be checked for a wrong one, 2 of them in the four hours before the window."},
+		{"candidates thrown away over three only together", thrown, thrown, "1", "**Tripwires:** 4 passing candidates thrown away unlanded, over 3, 2 of them in the four hours before the window."},
+		{"candidates thrown away under four together", thrown, quiet, "1", "No tripwire breached."},
+		{"the day's own, and a median the four hours do not move", slow, quiet, "1",
+			"**Tripwires:** minutes the queue adds at the median is 9, over 6; 5 passing candidates thrown away unlanded, over 3."},
+		{"four hours no record covers", quiet, beforeLive, "0", "No tripwire breached."},
+		{"four hours the eval did not measure", quiet, `,"landed":0`, "1",
+			"**Tripwires:** waits of a ready head were not measured in the four hours before the window; " +
+				"passing candidates thrown away were not measured in the four hours before the window; wrong ejections were not measured in the four hours before the window."},
 	} {
-		dir := standIns(t)
-		recordBefore(t, dir, "basecamp/hey-native-apps")
-		if status, _ := dailyRowOf(t, dir, "basecamp/hey-native-apps", "COMMIT="+strings.Repeat("a", 40), "LIVE="+c.day, "BEFORE_LIVE="+beforeLive, "BEFORE_TAKEOUTS="+beforeOuts); status != 0 {
-			t.Fatalf("status %d", status)
-		}
-		data, _ := os.ReadFile(filepath.Join(dir, "state", "hey-native-apps", "rows", "2026-11-18.md"))
-		row := string(data)
-		if !strings.Contains(row, "\n"+c.trips+"\n") || strings.Count(row, "Tripwires") > 1 || !strings.HasSuffix(row, beforeBlock) {
-			t.Fatalf("a day of %s reads:\n%s", c.day, row)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			dir := standIns(t)
+			recordBefore(t, dir, "basecamp/hey-native-apps")
+			env := []string{"COMMIT=" + strings.Repeat("a", 40), "LIVE=" + c.day, "BEFORE_LIVE=" + c.before, "BEFORE_TICKS=" + c.ticks, "BEFORE_TAKEOUTS=" + beforeOuts}
+			if status, _ := dailyRowOf(t, dir, "basecamp/hey-native-apps", env...); status != 0 {
+				t.Fatalf("status %d", status)
+			}
+			data, _ := os.ReadFile(filepath.Join(dir, "state", "hey-native-apps", "rows", "2026-11-18.md"))
+			if row := string(data); !strings.Contains(row, "\n"+c.trips+"\n") || strings.Count(row, "Tripwires") > 1 {
+				t.Fatalf("reads:\n%s", row)
+			}
+		})
 	}
 }
 
