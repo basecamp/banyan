@@ -1,0 +1,8 @@
+{
+  "story": "Two pull requests labelled to go first each mend one of two ways the trunk fails, so a tree passes only holding both. Here the trunk is red from the start, and #101 and #102 are labelled first at once in an empty queue. Each fails alone, nobody is taken out, and both land. At one slot of one the queue does not do this yet: it builds each fix alone and keeps putting each to rounds, and never builds the two together.",
+  "build": 20,
+  "prs": [{"number": 101, "at": 0, "first": true}, {"number": 102, "at": 0, "first": true}],
+  "red": [{"at": 0, "fixes": [101]}, {"at": 0, "fixes": [102]}],
+  "ejected": [],
+  "open": true
+}
