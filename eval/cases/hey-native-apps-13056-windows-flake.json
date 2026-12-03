@@ -1,0 +1,21 @@
+{
+  "story": "hey-native-apps, 2026-11-19. Candidate 610eb036 held eight innocent pull requests and failed windows (buildkite). Round 1 failed the trunk and prefixes 2 through 5, yet prefixes 1 and 6 passed. Prefix 7 failed windows, prefix 6 passed in round 2, and prefix 7 failed windows again in round 3. At 11:23:39Z the queue blamed #13056, the seventh pull request. Every failure was windows alone. Its author queued it again as it was and it landed at the same head 89 minutes later. Nobody must leave. Pull requests are numbered by their position; #7 represents #13056. The extra passing candidate runs beside rounds 2 and 3. The first indicator caps this and does not prevent it, so the case stays open: the mark comes off only if what takes a pull request out changes.",
+  "build": 30,
+  "prs": [{"number": 1}, {"number": 2}, {"number": 3}, {"number": 4}, {"number": 5}, {"number": 6}, {"number": 7}, {"number": 8}],
+  "builds": [
+    {"flakes": true},
+    {},
+    {"flakes": true},
+    {"flakes": true},
+    {"flakes": true},
+    {"flakes": true},
+    {},
+    {"flakes": true},
+    {"flakes": true},
+    {},
+    {},
+    {"flakes": true}
+  ],
+  "ejected": [],
+  "open": true
+}

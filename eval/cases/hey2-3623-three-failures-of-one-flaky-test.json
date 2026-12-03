@@ -1,0 +1,8 @@
+{
+  "story": "hey2, 2026-12-03. One flaky test failed thirteen of the queue's builds in three hours, whatever they held, the trunk alone among them. The candidate that held #3623 failed it. The build of #3623 that began the fair test failed it too, the build without #3623 passed, and the build with it failed it a third time. The queue took #3623 out as the cause at 00:01Z, its author queued it again as it was, and it landed 27 minutes later at the same head. Nobody must leave. The first indicator caps this and does not prevent it: a fair test is three builds, and a good tree that fails two of them at random around a pass is blamed. The mark comes off only if what takes a pull request out changes.",
+  "build": 20,
+  "prs": [{"number": 3623, "at": 0}],
+  "builds": [{"flakes": true}, {"flakes": true}, {}, {"flakes": true}],
+  "ejected": [],
+  "open": true
+}
