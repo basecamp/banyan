@@ -46,6 +46,20 @@ func TestCases(t *testing.T) {
 	}
 }
 
+func TestOpenCases(t *testing.T) {
+	all := escapes(mutant{plan: queue.Plan, verify: queue.Verify})
+	for _, e := range all {
+		if e.Wrong != "" {
+			t.Logf("%s: %s", e.Name, e.Wrong)
+		}
+	}
+	line, handled := openReport(all)
+	t.Log(line)
+	for _, h := range handled {
+		t.Error(h)
+	}
+}
+
 func TestMutantsAreCaught(t *testing.T) {
 	for name, m := range mutants {
 		caught := 0

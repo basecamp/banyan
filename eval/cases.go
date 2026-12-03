@@ -31,23 +31,28 @@ type Case struct {
 		Breaks    bool `json:"breaks"`    // it passes its own checks and fails the whole build
 		Clashes   int  `json:"clashes"`   // it fails the whole build only together with this one
 		Conflicts bool `json:"conflicts"` // it conflicts with the trunk until its author merges the trunk in
+		First     bool `json:"first"`     // it is labelled to go first
 	} `json:"prs"`
 	// Builds is what happens to the first builds the queue begins, in the order it begins them.
 	Builds []struct {
 		Takes  int  `json:"takes"`  // minutes, in place of the usual
 		Flakes bool `json:"flakes"` // it fails though its tree is good
 	} `json:"builds"`
-	// Red is when the trunk fails by the clock, whatever is built on it.
+	// Red is when the trunk fails, by the clock or until a fix lands, whatever else is built on it.
 	Red []struct {
-		At    int `json:"at"`
-		For   int `json:"for"`
-		Reach int `json:"reach"` // only builds whose change holds this pull request run the job that fails
+		At    int   `json:"at"`
+		For   int   `json:"for"`
+		Reach int   `json:"reach"` // only builds whose change holds this pull request run the job that fails
+		Fixes []int `json:"fixes"` // in place of For: it lasts until one of these lands, and a tree that holds one passes
 	} `json:"red"`
 	// Ejected is the pull requests that must leave as culprits and never reach the trunk.
 	// Every other one must land, and must never be ejected for any cause.
 	Ejected []int `json:"ejected"`
 	// Whole is the most whole builds the queue may begin, 0 for any number.
 	Whole int `json:"whole"`
+	// Open says the queue does not handle this yet. It is played as any other case, and fails
+	// the eval only once the queue handles it, so the mark cannot outlive its fix.
+	Open bool `json:"open"`
 }
 
 // cases reads every case in eval/cases, in the order of their names.
@@ -81,14 +86,14 @@ func (c Case) shape() Shape {
 	minutes := func(n int) time.Duration { return time.Duration(n) * time.Minute }
 	s := Shape{Name: c.Name, Build: minutes(c.Build), Probe: minutes(c.Build) / 3, Agents: c.Agents}
 	for _, pr := range c.PRs {
-		s.Queue = append(s.Queue, Queued{Number: pr.Number, At: minutes(pr.At), Breaks: pr.Breaks, Clash: pr.Clashes, Conflict: pr.Conflicts})
+		s.Queue = append(s.Queue, Queued{Number: pr.Number, At: minutes(pr.At), Breaks: pr.Breaks, Clash: pr.Clashes, Conflict: pr.Conflicts, First: pr.First})
 		s.Hours = max(s.Hours, minutes(pr.At).Hours())
 	}
 	for _, b := range c.Builds {
 		s.Script, s.Takes = append(s.Script, b.Flakes), append(s.Takes, minutes(b.Takes))
 	}
 	for _, r := range c.Red {
-		s.Episodes = append(s.Episodes, Episode{At: minutes(r.At), For: minutes(r.For), Reach: r.Reach})
+		s.Episodes = append(s.Episodes, Episode{At: minutes(r.At), For: minutes(r.For), Reach: r.Reach, NeedsFix: r.Fixes != nil, Fixes: r.Fixes})
 	}
 	return s
 }
@@ -119,16 +124,65 @@ func (c Case) play(m mutant, cfg queue.Config) []string {
 	return wrong
 }
 
-// history plays every case under the configuration each shape ships with and under each kind
-// the invariants are held in. Each failure starts with its case's name.
+// caseConfigs are the configuration each shape ships with and each kind the invariants are
+// held in.
+func caseConfigs() []queue.Config {
+	return append([]queue.Config{challenger["hey2"], challenger["hey-native-apps"]}, kinds...)
+}
+
+// history plays every case that is not open under each of caseConfigs. Each failure starts with
+// its case's name.
 func history(m mutant) []string {
 	var failed []string
 	for _, c := range cases() {
-		for _, cfg := range append([]queue.Config{challenger["hey2"], challenger["hey-native-apps"]}, kinds...) {
+		if c.Open {
+			continue
+		}
+		for _, cfg := range caseConfigs() {
 			for _, w := range c.play(m, cfg) {
 				failed = append(failed, fmt.Sprintf("%s, %d slots of %d, probes %v: %s", c.Name, cfg.Slots, cfg.MaxBatch, cfg.Probes, w))
 			}
 		}
 	}
 	return failed
+}
+
+// An escape is an open case as played: the first thing the queue got wrong in it, empty where
+// the queue handles it under each of caseConfigs.
+type escape struct {
+	Name  string
+	Wrong string
+}
+
+// escapes plays every open case under each of caseConfigs until one fails it.
+func escapes(m mutant) []escape {
+	var all []escape
+	for _, c := range cases() {
+		if !c.Open {
+			continue
+		}
+		e := escape{Name: c.Name}
+		for _, cfg := range caseConfigs() {
+			if wrong := c.play(m, cfg); len(wrong) > 0 {
+				e.Wrong = fmt.Sprintf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, wrong[0])
+				break
+			}
+		}
+		all = append(all, e)
+	}
+	return all
+}
+
+// openReport is the eval's line on the open cases, how many the queue still fails and which,
+// and a line for each it now handles, whose open mark has to come off. Any of those fails the eval.
+func openReport(all []escape) (line string, handled []string) {
+	var still []string
+	for _, e := range all {
+		if e.Wrong == "" {
+			handled = append(handled, fmt.Sprintf("case %s is no longer open: the queue handles it, so its open mark comes off", e.Name))
+			continue
+		}
+		still = append(still, e.Name)
+	}
+	return fmt.Sprintf("open cases: %d still open %v", len(still), still), handled
 }

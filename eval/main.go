@@ -3,8 +3,8 @@
 // It plays the planner against simulated worlds whose hidden facts decide every verdict,
 // holds it to the charter's invariants, plays the cases in eval/cases, measures the charter's
 // indicators, and compares each with the best it has been on a kept row since the last fresh
-// baselines. It exits 1 on a broken invariant, on a failed case, on an eval that a broken
-// planner passes, and on an indicator that got worse.
+// baselines. It exits 1 on a broken invariant, on a failed case, on an open case the queue now
+// handles, on an eval that a broken planner passes, and on an indicator that got worse.
 //
 //	go run ./eval                    check against the scoreboard
 //	go run ./eval -record "<note>"   append this run's rows to the scoreboard
@@ -701,7 +701,8 @@ func main() {
 	}
 
 	wrong := history(mutant{plan: queue.Plan, verify: queue.Verify})
-	fmt.Printf("cases: %d played, %d failures\n", len(cases()), len(wrong))
+	open := escapes(mutant{plan: queue.Plan, verify: queue.Verify})
+	fmt.Printf("cases: %d played, %d failures\n", len(cases())-len(open), len(wrong))
 	for _, w := range wrong {
 		fmt.Println("  " + w)
 	}
@@ -709,6 +710,20 @@ func main() {
 		why = append(why, "a case fails: "+wrong[0])
 	}
 	failed = failed || len(wrong) > 0
+	line, handled := openReport(open)
+	fmt.Println(line)
+	for _, e := range open {
+		if e.Wrong != "" {
+			fmt.Printf("  %s: %s\n", e.Name, e.Wrong)
+		}
+	}
+	for _, h := range handled {
+		fmt.Println("  " + h)
+	}
+	if len(handled) > 0 {
+		why = append(why, handled[0])
+	}
+	failed = failed || len(handled) > 0
 
 	var names []string
 	for name := range mutants {
@@ -760,7 +775,7 @@ func main() {
 	}
 
 	for _, c := range cases() {
-		if fails[c.Name] == 0 {
+		if !c.Open && fails[c.Name] == 0 {
 			fmt.Printf("case %s: no mutant fails it, so it proves nothing\n", c.Name)
 			failed = true
 		}
