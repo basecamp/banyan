@@ -4,7 +4,9 @@
 # $BANYAN_ROWS/<repo>/rows as <day>.json and <day>.md with a line in rows.tsv. <shape> adds the
 # simulated row beside it. The row also gives the live score and take-outs of the four hours before
 # its window, from 21:17Z the day before, under the key before and kept as <day>.before.*.json, so
-# no landing falls outside every row; they trip no tripwire and add nothing to rows.tsv. The day's
+# no landing falls outside every row. A ready wait over 90 minutes, a wrong ejection and passing
+# candidates thrown away trip over the window and those four hours together; every other tripwire
+# reads the window alone, and the four hours add nothing to rows.tsv. The day's
 # first whole row is the row: a later run changes nothing, and only posts it where that is still
 # owed. With $BANYAN_ROW_POST set, the Markdown goes to that command's stdin once and its answer
 # is kept in <day>.posted. Any failure, of a read for the day or for the four hours, exits non-zero

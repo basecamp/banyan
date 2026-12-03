@@ -48,18 +48,26 @@ def later_row:
   ([.takeouts // [] | .[] | select(.failed_then_passed == null)] | length) as $unread
   | ([.takeouts // [] | .[] | select((.failed_then_passed // []) | length > 0)]) as $later
   | "| Of those, a failed check passed later on the same commit | \(if $unread > 0 then "at least " else "" end)\($later | length)\(if ($later | length) > 0 then " (" + ($later | group_by(.class) | map("\(length) \(.[0].class)") | join(", ")) + ")" else "" end)\(if $unread > 0 then "; \($unread) not read" else "" end) |";
+def earlier($all; $n): if $n == 0 then "" elif $n == $all then ", in the four hours before the window" else ", \($n) of them in the four hours before the window" end;
+def over_24_hours($what; $day; $b; $early; breach):
+  (($day // 0) + ($early // 0)) as $all
+  | (if $day == null then "\($what) were not measured" else empty end),
+    (if $b != null and $early == null then "\($what) were not measured in the four hours before the window" else empty end),
+    ($all | breach | . + earlier($all; $early // 0));
 .repo as $repo | .live as $l | .takeouts as $t
+| (.before.live | if . == null or .ticks == 0 then null else . end) as $b
 | ($t.takeouts // []) as $outs
 | ([$outs[] | select(.landed_same_head == null)] | length) as $pulls_unread
 | ([$outs[] | select(.landed_same_head == true)] | length) as $same
 | (($l.unchecked // 0) + ($l.unreadable // 0)) as $unjudged
+| (($b.unchecked // 0) + ($b.unreadable // 0)) as $unjudged_early
 | busiest_target($repo) as $target
-| ([ ($l.ready_gaps_over_90 | if . == null then "waits of a ready head were not measured" elif . > 0 then "\(.) wait(s) over 90 minutes of a ready head with no landing" else empty end),
+| ([ over_24_hours("waits of a ready head"; $l.ready_gaps_over_90; $b; $b.ready_gaps_over_90; if . > 0 then "\(.) wait(s) over 90 minutes of a ready head with no landing" else empty end),
      (if $repo == "basecamp/hey-native-apps" and ($l.landed // 0) > 0 then ($l.queue_added_p50_minutes | over(6; "minutes the queue adds at the median")) else empty end),
      (if $target != null and $l.busiest_hour_landings != null and ($l | backlog_judged) and $l.busiest_hour_landings < $target then "\($l.busiest_hour_landings) landings in the busiest hour of a day a backlog stood an hour, under \($target)" else empty end),
-     (if $repo == "basecamp/hey-native-apps" then ($l.passing_candidates_thrown_away | if . == null then "passing candidates thrown away were not measured" elif . > 3 then "\(.) passing candidates thrown away unlanded, over 3" else empty end) else empty end),
-     ($l.wrong_ejections | if . == null then "wrong ejections were not measured" elif . > 0 then "\(.) wrong ejection(s)" else empty end),
-     (if $unjudged > 0 then "\($unjudged) landing(s) after an ejection could not be checked for a wrong one" else empty end),
+     (if $repo == "basecamp/hey-native-apps" then over_24_hours("passing candidates thrown away"; $l.passing_candidates_thrown_away; $b; $b.passing_candidates_thrown_away; if . > 3 then "\(.) passing candidates thrown away unlanded, over 3" else empty end) else empty end),
+     over_24_hours("wrong ejections"; $l.wrong_ejections; $b; $b.wrong_ejections; if . > 0 then "\(.) wrong ejection(s)" else empty end),
+     (($unjudged + $unjudged_early) as $all | if $all > 0 then "\($all) landing(s) after an ejection could not be checked for a wrong one" + earlier($all; $unjudged_early) else empty end),
      (if ($t.twice // [] | length) > 0 then "\($t.twice | length) head(s) taken out twice" else empty end) ]) as $trips
 | "\($repo | split("/")[1]), \(.day)" as $title
 | ($l | summary($title; "no landings in the window")),
