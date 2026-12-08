@@ -564,3 +564,71 @@ func TestOnlyAnOpenCaseTheQueueHandlesHasItsMarkComeOff(t *testing.T) {
 		}
 	}
 }
+
+// longestStall plays a case under one configuration and says the most minutes a pull request
+// waited on the queue with nothing landing.
+func longestStall(c Case, cfg queue.Config) float64 {
+	s := NewSim(c.shape(), cfg, 1)
+	s.readiness = true
+	s.Run()
+	return s.longestReadyGap()
+}
+
+func stackedJustBeforeTheRedIsRead(t *testing.T) Case {
+	for _, c := range cases() {
+		if c.Name == "hey-native-apps-a-candidate-stacked-just-before-the-red-is-read" {
+			return c
+		}
+	}
+	t.Fatal("the case was not read from eval/cases")
+	return Case{}
+}
+
+func TestACandidateStackedJustBeforeTheRedIsReadStallsWhereRoundsAreBatched(t *testing.T) {
+	c := stackedJustBeforeTheRedIsRead(t)
+	for _, cfg := range caseConfigs() {
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
+	}
+	m := mutant{plan: queue.Plan, verify: queue.Verify}
+	wrong := c.play(m, challenger["hey-native-apps"])
+	if len(wrong) != 1 || !strings.HasPrefix(wrong[0], "a pull request waited ") || !strings.HasSuffix(wrong[0], fmt.Sprintf("with nothing landing, where %d are allowed", c.Stalled)) {
+		t.Errorf("at the batched setting the case reads %q, want only the stall", wrong)
+	}
+	for _, w := range c.play(m, challenger["hey2"]) {
+		t.Errorf("at the unbatched setting: %s", w)
+	}
+}
+
+func TestTheSameWorldStackedEarlyHoldsAtEverySetting(t *testing.T) {
+	c := stackedJustBeforeTheRedIsRead(t)
+	c.Name, c.Open, c.Stalled = "stacked early", false, 78
+	c.PRs = slices.Clone(c.PRs)
+	for i := range c.PRs {
+		if c.PRs[i].At == 28 {
+			c.PRs[i].At = 4
+		}
+	}
+	for _, cfg := range caseConfigs() {
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
+		for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+		}
+	}
+}
+
+func TestAWaitThatEndsInAnEjectionIsMeasured(t *testing.T) {
+	c := stackedJustBeforeTheRedIsRead(t)
+	c.Name, c.Open, c.Stalled = "a breaker alone", false, 10
+	c.PRs = slices.Clone(c.PRs[:1])
+	for _, cfg := range caseConfigs() {
+		minutes := longestStall(c, cfg)
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
+		if minutes < float64(c.Build) {
+			t.Errorf("%d slots of %d, probes %v: the breaker waited %g minutes, under one build", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
+		}
+		wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg)
+		if len(wrong) != 1 || !strings.HasPrefix(wrong[0], "a pull request waited ") {
+			t.Errorf("%d slots of %d, probes %v: the case reads %q, want only the stall", cfg.Slots, cfg.MaxBatch, cfg.Probes, wrong)
+		}
+	}
+}

@@ -1,0 +1,8 @@
+{
+  "story": "hey-native-apps, 2026-12-08. A pull request that breaks the build passed its own checks and went first in a candidate. Two candidates were stacked on it at once and a third 39 minutes later, four minutes before the first read red. One round named the breaker and released the pull requests beside it, but nothing was built beside the red candidate until the last candidate stacked on it had failed, 42 minutes after the red was read, and no pull request landed for 115 minutes. Here #1 breaks the build and goes out with #2 to #5; #6 and #7 are stacked on them, and #8 and #9 at 28 minutes, four minutes before the first candidate reads red. A build to read the red, a round to name #1 and a build to land the rest are 70 minutes, and 78 allows four ticks more. #1 leaves as the culprit, and the rest land.",
+  "build": 30,
+  "prs": [{"number": 1, "at": 0, "breaks": true}, {"number": 2, "at": 0}, {"number": 3, "at": 0}, {"number": 4, "at": 2}, {"number": 5, "at": 2}, {"number": 6, "at": 4}, {"number": 7, "at": 4}, {"number": 8, "at": 28}, {"number": 9, "at": 28}],
+  "ejected": [1],
+  "stalled": 78,
+  "open": true
+}

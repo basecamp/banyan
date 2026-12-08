@@ -412,65 +412,23 @@ func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLandin
 	for _, l := range landings {
 		times = append(times, l.at)
 	}
-	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
-	times = slices.CompactFunc(times, func(a, b time.Time) bool { return a.Equal(b) })
-	type tick struct {
-		at    time.Time
-		ready bool
-	}
-	var ticks []tick
+	var ticks []readyTick
 	for _, rec := range recs {
 		ready := false
 		for _, pr := range rec.World.PRs {
 			ready = ready || waitsOnTheQueue(pr)
 		}
-		ticks = append(ticks, tick{rec.World.Now, ready})
+		ticks = append(ticks, readyTick{rec.World.Now, ready})
 	}
-	slices.SortStableFunc(ticks, func(a, b tick) int { return a.at.Compare(b.at) })
-	wait := func(from, to time.Time) {
-		if !to.After(from) || !opts.contains(to) {
-			return
-		}
-		minutes := to.Sub(from).Minutes()
+	for _, g := range readyGaps(ticks, times, opts.contains) {
+		minutes := g.to.Sub(g.from).Minutes()
 		m.ReadyGaps++
 		if m.LongestReadyGapMinutes == nil || minutes >= *m.LongestReadyGapMinutes {
-			m.LongestReadyGapMinutes, m.LongestReadyGapFrom, m.LongestReadyGapTo = number(minutes), timeValue(from), timeValue(to)
+			m.LongestReadyGapMinutes, m.LongestReadyGapFrom, m.LongestReadyGapTo = number(minutes), timeValue(g.from), timeValue(g.to)
 		}
 		if minutes > 90 {
 			m.ReadyGapsOver90++
 		}
-	}
-	var start, lastReady, landed time.Time
-	waiting, next := false, 0
-	land := func(at time.Time) {
-		if waiting {
-			wait(start, at)
-		}
-		waiting, landed = false, at
-	}
-	for _, t := range ticks {
-		for ; next < len(times) && !times[next].After(t.at); next++ {
-			land(times[next])
-		}
-		switch {
-		case next > 0 && t.at.Equal(times[next-1]):
-		case t.ready && !waiting:
-			waiting, start = true, landed
-			if start.IsZero() {
-				start = t.at
-			}
-			landed, lastReady = time.Time{}, t.at
-		case t.ready:
-			lastReady = t.at
-		case waiting:
-			wait(start, lastReady)
-			waiting, landed = false, time.Time{}
-		default:
-			landed = time.Time{}
-		}
-	}
-	for ; next < len(times); next++ {
-		land(times[next])
 	}
 
 	failed, red := map[queue.SHA]time.Time{}, map[queue.SHA]time.Time{}
@@ -706,6 +664,74 @@ func backlogged(rec queue.Recording) bool {
 		key := headKey{pr.Number, pr.Head}
 		return waitsOnTheQueue(pr) && !started[key] && !taken[key] && !ejected[pr.Number]
 	})
+}
+
+// A readyTick is when a tick ran and whether some pull request waited on the queue at it.
+type readyTick struct {
+	at    time.Time
+	ready bool
+}
+
+type readyGap struct{ from, to time.Time }
+
+// readyGaps are the stretches in which some pull request waited on the queue and nothing landed,
+// in the order they end, each whose end counts. One starts at the landing before its first ready
+// tick, where no tick between them was idle, or else at that tick, and ends at the next landing,
+// or at the last ready tick where readiness ends with none. A tick at a landing's time is that
+// landing's, and readiness still waiting after the last landing ends no stretch.
+func readyGaps(ticks []readyTick, landings []time.Time, counts func(time.Time) bool) []readyGap {
+	ticks, landings = slices.Clone(ticks), slices.Clone(landings)
+	slices.SortStableFunc(ticks, func(a, b readyTick) int { return a.at.Compare(b.at) })
+	slices.SortFunc(landings, func(a, b time.Time) int { return a.Compare(b) })
+	landings = slices.CompactFunc(landings, func(a, b time.Time) bool { return a.Equal(b) })
+	var gaps []readyGap
+	wait := func(from, to time.Time) {
+		if to.After(from) && counts(to) {
+			gaps = append(gaps, readyGap{from, to})
+		}
+	}
+	var start, lastReady, landed time.Time
+	waiting, next := false, 0
+	land := func(at time.Time) {
+		if waiting {
+			wait(start, at)
+		}
+		waiting, landed = false, at
+	}
+	for _, t := range ticks {
+		for ; next < len(landings) && !landings[next].After(t.at); next++ {
+			land(landings[next])
+		}
+		switch {
+		case next > 0 && t.at.Equal(landings[next-1]):
+		case t.ready && !waiting:
+			waiting, start = true, landed
+			if start.IsZero() {
+				start = t.at
+			}
+			landed, lastReady = time.Time{}, t.at
+		case t.ready:
+			lastReady = t.at
+		case waiting:
+			wait(start, lastReady)
+			waiting, landed = false, time.Time{}
+		default:
+			landed = time.Time{}
+		}
+	}
+	for ; next < len(landings); next++ {
+		land(landings[next])
+	}
+	return gaps
+}
+
+// longestReadyGap is the longest of readyGaps in minutes, 0 where there is none.
+func longestReadyGap(ticks []readyTick, landings []time.Time) float64 {
+	longest := 0.0
+	for _, g := range readyGaps(ticks, landings, func(time.Time) bool { return true }) {
+		longest = max(longest, g.to.Sub(g.from).Minutes())
+	}
+	return longest
 }
 
 // waitsOnTheQueue says a recorded pull request could be built: its own checks passed, nothing of
