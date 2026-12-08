@@ -565,23 +565,35 @@ func (s *Sim) open() {
 	}
 }
 
+// waits says a queued pull request waits on the queue.
+func (s *Sim) waits() bool {
+	for _, p := range s.prs {
+		if p.queued && waitsOnTheQueue(p.PR) {
+			return true
+		}
+	}
+	return false
+}
+
 // keepReadiness keeps this tick's time and whether a queued pull request waits on the queue.
 func (s *Sim) keepReadiness() {
-	ready := false
-	for _, p := range s.prs {
-		ready = ready || (p.queued && waitsOnTheQueue(p.PR))
-	}
-	s.Ready = append(s.Ready, readyTick{s.epoch.Add(s.now), ready})
+	s.Ready = append(s.Ready, readyTick{s.epoch.Add(s.now), s.waits()})
 }
 
 // longestReadyGap is the most minutes a pull request waited on the queue with nothing landing,
-// by the daily row's measure over the ticks kept in Ready.
+// by the daily row's measure over the ticks kept in Ready. A run that ends with nothing waiting
+// ends its last wait there, so one that ends in an ejection is measured too; a run that ends
+// with one still waiting leaves that wait out, as a day's row does.
 func (s *Sim) longestReadyGap() float64 {
 	var lands []time.Time
 	for _, at := range s.Lands {
 		lands = append(lands, s.epoch.Add(at))
 	}
-	return longestReadyGap(s.Ready, lands)
+	ticks := s.Ready
+	if !s.waits() {
+		ticks = append(slices.Clone(ticks), readyTick{s.epoch.Add(s.now), false})
+	}
+	return longestReadyGap(ticks, lands)
 }
 
 func (s *Sim) numbers() []int {

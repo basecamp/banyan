@@ -615,3 +615,20 @@ func TestTheSameWorldStackedEarlyHoldsAtEverySetting(t *testing.T) {
 		}
 	}
 }
+
+func TestAWaitThatEndsInAnEjectionIsMeasured(t *testing.T) {
+	c := stackedJustBeforeTheRedIsRead(t)
+	c.Name, c.Open, c.Stalled = "a breaker alone", false, 10
+	c.PRs = slices.Clone(c.PRs[:1])
+	for _, cfg := range caseConfigs() {
+		minutes := longestStall(c, cfg)
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
+		if minutes < float64(c.Build) {
+			t.Errorf("%d slots of %d, probes %v: the breaker waited %g minutes, under one build", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
+		}
+		wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg)
+		if len(wrong) != 1 || !strings.HasPrefix(wrong[0], "a pull request waited ") {
+			t.Errorf("%d slots of %d, probes %v: the case reads %q, want only the stall", cfg.Slots, cfg.MaxBatch, cfg.Probes, wrong)
+		}
+	}
+}
