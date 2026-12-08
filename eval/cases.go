@@ -50,6 +50,9 @@ type Case struct {
 	Ejected []int `json:"ejected"`
 	// Whole is the most whole builds the queue may begin, 0 for any number.
 	Whole int `json:"whole"`
+	// Stalled is the most minutes a pull request may wait on the queue with nothing landing, 0
+	// for any.
+	Stalled int `json:"stalled"`
 	// Open says the queue does not handle this yet. It is played as any other case, and fails
 	// the eval only once the queue handles it, so the mark cannot outlive its fix.
 	Open bool `json:"open"`
@@ -101,11 +104,16 @@ func (c Case) shape() Shape {
 // play runs the case under one configuration and says what the queue got wrong.
 func (c Case) play(m mutant, cfg queue.Config) []string {
 	s := NewSim(c.shape(), cfg, 1)
-	s.plan, s.verify = m.plan, m.verify
+	s.plan, s.verify, s.readiness = m.plan, m.verify, c.Stalled > 0
 	s.Run()
 	wrong := slices.Clone(s.Broken)
 	if c.Whole > 0 && s.Whole > c.Whole {
 		wrong = append(wrong, fmt.Sprintf("it began %d whole builds, where %d are enough", s.Whole, c.Whole))
+	}
+	if c.Stalled > 0 && len(s.Broken) == 0 {
+		if longest := s.longestReadyGap(); longest > float64(c.Stalled) {
+			wrong = append(wrong, fmt.Sprintf("a pull request waited %g minutes with nothing landing, where %d are allowed", longest, c.Stalled))
+		}
 	}
 	for _, pr := range c.PRs {
 		n, left := pr.Number, s.Left[pr.Number]

@@ -162,6 +162,10 @@ type Sim struct {
 
 	crashAfterPush bool
 
+	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
+	readiness bool
+	Ready     []readyTick
+
 	Trace   io.Writer
 	Broken  []string       // invariants broken, each with what happened
 	Stopped time.Duration  // when a queue that did not keep up was stopped
@@ -537,6 +541,9 @@ func (s *Sim) step(at time.Duration) {
 			s.say("  %.7s verdict %d (trunk red %v, guilty %v, flake %v)", sha, b.Verdict, s.red(sha, s.holds[sha], b.start), b.guilty, b.flake)
 		}
 	}
+	if s.readiness {
+		s.keepReadiness()
+	}
 	s.tick()
 	if s.cfg.Keep > 0 {
 		for _, b := range s.builds {
@@ -556,6 +563,25 @@ func (s *Sim) open() {
 			s.opening++
 		}
 	}
+}
+
+// keepReadiness keeps this tick's time and whether a queued pull request waits on the queue.
+func (s *Sim) keepReadiness() {
+	ready := false
+	for _, p := range s.prs {
+		ready = ready || (p.queued && waitsOnTheQueue(p.PR))
+	}
+	s.Ready = append(s.Ready, readyTick{s.epoch.Add(s.now), ready})
+}
+
+// longestReadyGap is the most minutes a pull request waited on the queue with nothing landing,
+// by the daily row's measure over the ticks kept in Ready.
+func (s *Sim) longestReadyGap() float64 {
+	var lands []time.Time
+	for _, at := range s.Lands {
+		lands = append(lands, s.epoch.Add(at))
+	}
+	return longestReadyGap(s.Ready, lands)
 }
 
 func (s *Sim) numbers() []int {

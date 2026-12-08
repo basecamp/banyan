@@ -1073,3 +1073,27 @@ func TestLiveSaysWhatBecameOfALandingsFirstCandidate(t *testing.T) {
 		}
 	})
 }
+
+func TestReadyGapsStartAtTheLandingOrTheFirstReadyTickAndCountWhereTheirEndDoes(t *testing.T) {
+	start := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	at := func(m int) time.Time { return start.Add(time.Duration(m) * time.Minute) }
+	ticks := []readyTick{
+		{at(2), true}, {at(4), true}, {at(10), true},
+		{at(12), false}, {at(14), true}, {at(20), true}, {at(30), true},
+		{at(32), false}, {at(40), true}, {at(46), true},
+		{at(50), false}, {at(60), true}, {at(70), true},
+	}
+	landings := []time.Time{at(0), at(10), at(30), at(55), at(80)}
+	all := readyGaps(ticks, landings, func(time.Time) bool { return true })
+	want := []readyGap{{at(0), at(10)}, {at(14), at(30)}, {at(40), at(46)}, {at(55), at(80)}}
+	if !slices.Equal(all, want) {
+		t.Fatalf("gaps %v, want %v", all, want)
+	}
+	counted := readyGaps(ticks, landings, func(end time.Time) bool { return end.Before(at(80)) })
+	if !slices.Equal(counted, want[:3]) {
+		t.Fatalf("gaps whose end counts %v, want %v", counted, want[:3])
+	}
+	if longest := longestReadyGap(ticks, landings); longest != 25 {
+		t.Fatalf("longest %g, want 25", longest)
+	}
+}
