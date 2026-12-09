@@ -665,12 +665,8 @@ func TestTheSameFixLabelledFirstLandsAndTheRestFollow(t *testing.T) {
 	c.PRs = slices.Clone(c.PRs)
 	c.PRs[len(c.PRs)-1].First = true
 	for _, cfg := range caseConfigs() {
-		k := c
-		if cfg.Slots == 1 {
-			k.Stalled = 0
-		}
 		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
-		for _, w := range k.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+		for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
 			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
 		}
 	}

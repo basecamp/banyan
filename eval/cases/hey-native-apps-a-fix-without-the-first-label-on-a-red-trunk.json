@@ -1,5 +1,5 @@
 {
-  "story": "hey-native-apps, 2026-12-09. A test that depended on the day began to fail when the day turned, so the trunk's own tip was failing and the queue built only pull requests labelled to go first. The fix was labelled without that label and sat ready 36 minutes until a person added it; nothing landed for 118 minutes. Here the trunk is red from the start until #100 lands, and the candidate of #1 to #6 fails on it. #100, the fix, is ready 55 minutes in and is not labelled first. Its 55 minutes and one build are 80, and 88 allows four ticks more. Nobody is taken out, and all seven land.",
+  "story": "hey-native-apps, 2026-12-09. A test that depended on the day began to fail when the day turned, so the trunk's own tip was failing and the queue built only pull requests labelled to go first. The fix was labelled without that label and sat ready 36 minutes until the label was added; nothing landed for 118 minutes. Here the trunk is red from the start until #100 lands, and the candidate of #1 to #6 fails on it. #100, the fix, is ready 55 minutes in and is not labelled first. Labelled first, it lands 80 minutes in at every setting with more than one slot and 104 at one slot of one, and 108 allows four ticks more. Nobody is taken out, and all seven land.",
   "build": 25,
   "prs": [
     {"number": 1, "at": 0},
@@ -12,6 +12,6 @@
   ],
   "red": [{"at": 0, "fixes": [100]}],
   "ejected": [],
-  "stalled": 88,
+  "stalled": 108,
   "open": true
 }
