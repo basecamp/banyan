@@ -632,3 +632,48 @@ func TestAWaitThatEndsInAnEjectionIsMeasured(t *testing.T) {
 		}
 	}
 }
+
+func fixWithoutTheFirstLabel(t *testing.T) Case {
+	for _, c := range cases() {
+		if c.Name == "hey-native-apps-a-fix-without-the-first-label-on-a-red-trunk" {
+			return c
+		}
+	}
+	t.Fatal("the case was not read from eval/cases")
+	return Case{}
+}
+
+func TestAFixNotLabelledFirstNeverLandsOnARedTrunkAtAnySetting(t *testing.T) {
+	c := fixWithoutTheFirstLabel(t)
+	for _, cfg := range caseConfigs() {
+		s := NewSim(c.shape(), cfg, 1)
+		s.Run()
+		ejected := 0
+		for _, n := range s.Ejected {
+			ejected += n
+		}
+		t.Logf("%d slots of %d, probes %v: %d landed, %d ejected", cfg.Slots, cfg.MaxBatch, cfg.Probes, s.Landed, ejected)
+		if s.Landed != 0 {
+			t.Errorf("%d slots of %d, probes %v: %d pull requests landed, so the fix was built without the first label", cfg.Slots, cfg.MaxBatch, cfg.Probes, s.Landed)
+		}
+		if ejected != 0 {
+			t.Errorf("%d slots of %d, probes %v: %d pull requests were ejected for the trunk's own failure", cfg.Slots, cfg.MaxBatch, cfg.Probes, ejected)
+		}
+		if wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg); len(wrong) == 0 {
+			t.Errorf("%d slots of %d, probes %v: the case holds, so it is no longer open", cfg.Slots, cfg.MaxBatch, cfg.Probes)
+		}
+	}
+}
+
+func TestTheSameFixLabelledFirstLandsAndTheRestFollow(t *testing.T) {
+	c := fixWithoutTheFirstLabel(t)
+	c.Name, c.Open = "labelled first", false
+	c.PRs = slices.Clone(c.PRs)
+	c.PRs[len(c.PRs)-1].First = true
+	for _, cfg := range caseConfigs() {
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
+		for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+		}
+	}
+}
