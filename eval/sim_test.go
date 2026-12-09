@@ -646,15 +646,21 @@ func fixWithoutTheFirstLabel(t *testing.T) Case {
 func TestAFixNotLabelledFirstNeverLandsOnARedTrunkAtAnySetting(t *testing.T) {
 	c := fixWithoutTheFirstLabel(t)
 	for _, cfg := range caseConfigs() {
-		wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg)
-		t.Logf("%d slots of %d, probes %v: %q", cfg.Slots, cfg.MaxBatch, cfg.Probes, wrong)
-		if len(wrong) == 0 {
-			t.Errorf("%d slots of %d, probes %v: the case holds, so it is no longer open", cfg.Slots, cfg.MaxBatch, cfg.Probes)
+		s := NewSim(c.shape(), cfg, 1)
+		s.Run()
+		ejected := 0
+		for _, n := range s.Ejected {
+			ejected += n
 		}
-		for _, w := range wrong {
-			if strings.Contains(w, "ejected") {
-				t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
-			}
+		t.Logf("%d slots of %d, probes %v: %d landed, %d ejected", cfg.Slots, cfg.MaxBatch, cfg.Probes, s.Landed, ejected)
+		if s.Landed != 0 {
+			t.Errorf("%d slots of %d, probes %v: %d pull requests landed, so the fix was built without the first label", cfg.Slots, cfg.MaxBatch, cfg.Probes, s.Landed)
+		}
+		if ejected != 0 {
+			t.Errorf("%d slots of %d, probes %v: %d pull requests were ejected for the trunk's own failure", cfg.Slots, cfg.MaxBatch, cfg.Probes, ejected)
+		}
+		if wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg); len(wrong) == 0 {
+			t.Errorf("%d slots of %d, probes %v: the case holds, so it is no longer open", cfg.Slots, cfg.MaxBatch, cfg.Probes)
 		}
 	}
 }
