@@ -632,3 +632,46 @@ func TestAWaitThatEndsInAnEjectionIsMeasured(t *testing.T) {
 		}
 	}
 }
+
+func fixWithoutTheFirstLabel(t *testing.T) Case {
+	for _, c := range cases() {
+		if c.Name == "hey-native-apps-a-fix-without-the-first-label-on-a-red-trunk" {
+			return c
+		}
+	}
+	t.Fatal("the case was not read from eval/cases")
+	return Case{}
+}
+
+func TestAFixNotLabelledFirstNeverLandsOnARedTrunkAtAnySetting(t *testing.T) {
+	c := fixWithoutTheFirstLabel(t)
+	for _, cfg := range caseConfigs() {
+		wrong := c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg)
+		t.Logf("%d slots of %d, probes %v: %q", cfg.Slots, cfg.MaxBatch, cfg.Probes, wrong)
+		if len(wrong) == 0 {
+			t.Errorf("%d slots of %d, probes %v: the case holds, so it is no longer open", cfg.Slots, cfg.MaxBatch, cfg.Probes)
+		}
+		for _, w := range wrong {
+			if strings.Contains(w, "ejected") {
+				t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+			}
+		}
+	}
+}
+
+func TestTheSameFixLabelledFirstLandsAndTheRestFollow(t *testing.T) {
+	c := fixWithoutTheFirstLabel(t)
+	c.Name, c.Open = "labelled first", false
+	c.PRs = slices.Clone(c.PRs)
+	c.PRs[len(c.PRs)-1].First = true
+	for _, cfg := range caseConfigs() {
+		k := c
+		if cfg.Slots == 1 {
+			k.Stalled = 0
+		}
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
+		for _, w := range k.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+		}
+	}
+}
