@@ -8,7 +8,11 @@ def over($limit; $what): if . == null then "\($what) was not measured" elif . > 
 def summary($title; $none):
   if (.landed // 0) == 0 then "**\($title)**: \($none)."
   else "**\($title)**: \(.landed) landings. Ready to landed took \(.wait_p50_minutes | n1) minutes at the median and \(.wait_p90_minutes | n1) at p90. The queue added \(.queue_added_p50_minutes | n1) at the median and \(.queue_added_p90_minutes | n1) at p90." end;
-def ready_row: "| Ready to landed, median / p90 | \(.wait_p50_minutes | n1) / \(.wait_p90_minutes | n1) min (\(.wait_p50 | n2) / \(.wait_p90 | n2) builds of \(.build_median_minutes | n1) min) |";
+def build_time:
+  "\(.build_median_minutes | n1) min\(if .no_build_passed == true then ", counting builds that stopped at a failed job, as none passed"
+    elif .build_median_all_minutes != null and (.build_median_all_minutes | n1) != (.build_median_minutes | n1) then ", \(.build_median_all_minutes | n1) counting builds that stopped at a failed job"
+    else "" end)";
+def ready_row: "| Ready to landed, median / p90 | \(.wait_p50_minutes | n1) / \(.wait_p90_minutes | n1) min (\(.wait_p50 | n2) / \(.wait_p90 | n2) builds of \(build_time)) |";
 def held_row: "| Landings held over 30 minutes | \(.queue_added_over_30 | n1) of \(.split_landings) (\(.unsplit_landings) more could not be split) |";
 def first_row:
   if .first_candidate_p90_minutes == null or .first_candidate_over_30 == null then empty

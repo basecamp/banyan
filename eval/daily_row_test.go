@@ -227,6 +227,27 @@ func TestDailyRowTripsOnNoCandidatesDroppedWhileBuilding(t *testing.T) {
 	}
 }
 
+func TestDailyRowGivesTheBuildTimeCountingStoppedBuildsWhereItDiffers(t *testing.T) {
+	waits := `,"wait_p50_minutes":40,"wait_p90_minutes":80,"wait_p50":1.25,"wait_p90":2.5`
+	for _, c := range []struct {
+		live, line string
+	}{
+		{`,"build_median_minutes":32`, "| Ready to landed, median / p90 | 40 / 80 min (1.25 / 2.5 builds of 32 min) |\n"},
+		{`,"build_median_minutes":25.94,"build_median_all_minutes":25.01`, "| Ready to landed, median / p90 | 40 / 80 min (1.25 / 2.5 builds of 25.9 min, 25 counting builds that stopped at a failed job) |\n"},
+		{`,"build_median_minutes":25.94,"build_median_all_minutes":25.91`, "| Ready to landed, median / p90 | 40 / 80 min (1.25 / 2.5 builds of 25.9 min) |\n"},
+		{`,"build_median_minutes":22,"build_median_all_minutes":22,"no_build_passed":true`, "| Ready to landed, median / p90 | 40 / 80 min (1.25 / 2.5 builds of 22 min, counting builds that stopped at a failed job, as none passed) |\n"},
+	} {
+		dir := standIns(t)
+		if status, _ := dailyRow(t, dir, "COMMIT="+strings.Repeat("a", 40), "LIVE="+waits+c.live); status != 0 {
+			t.Fatalf("status %d", status)
+		}
+		data, _ := os.ReadFile(filepath.Join(dir, "state", "app", "rows", "2026-11-18.md"))
+		if row := string(data); !strings.Contains(row, c.line) {
+			t.Fatalf("%s reads:\n%s", c.live, row)
+		}
+	}
+}
+
 func TestDailyRowHoldsNoLimitOnBuildsPerLanding(t *testing.T) {
 	for _, repo := range []string{"basecamp/hey-native-apps", "basecamp/hey2"} {
 		dir := standIns(t)
