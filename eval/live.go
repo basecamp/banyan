@@ -95,6 +95,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		trunks       = map[queue.SHA]bool{}
 		unconfirmed  = map[queue.SHA]bool{}
 		took         = map[queue.Kind][]float64{}
+		passed       = map[queue.Kind][]float64{}      // took, less the builds that did not pass
 		timed        = map[queue.Kind][]timedBuild{}   // took, less the builds whose verdict was first read after an unrecorded stretch
 		failedBefore []timedBuild                      // the failed whole builds answered before the window, timed as timed is
 		verdicts     = map[queue.SHA][]queue.Verdict{} // each tree's whole builds, by the prefix they test
@@ -182,6 +183,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			timing := timedBuild{b.SHA, b.Verdict == queue.Failure, time.Duration(answerAt.Sub(pushedAt).Minutes() * float64(time.Minute)), answerAt}
 			if opts.contains(answerAt) {
 				took[b.Kind] = append(took[b.Kind], answerAt.Sub(pushedAt).Minutes())
+				if b.Verdict == queue.Success {
+					passed[b.Kind] = append(passed[b.Kind], answerAt.Sub(pushedAt).Minutes())
+				}
 				if kept {
 					timed[b.Kind] = append(timed[b.Kind], timing)
 				}
@@ -293,6 +297,11 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	if whole == 0 && !opts.row {
 		return Score{}, window{}, liveRow{}, fmt.Errorf("%s holds no build with a verdict", dir)
 	}
+	passedWhole := append(slices.Clone(passed[queue.Candidate]), passed[queue.Check]...)
+	unit, noBuildPassed := whole, len(passedWhole) == 0
+	if !noBuildPassed {
+		unit = percentile(passedWhole, 50)
+	}
 	builds, hasProbe := 0.0, false
 	wholeBuilds, lonePushed, loneLanded := 0, 0, 0
 	for _, sha := range slices.Sorted(maps.Keys(pushed)) {
@@ -302,12 +311,12 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		}
 		if b.Kind == queue.Probe {
 			hasProbe = true
-			if whole > 0 {
+			if unit > 0 {
 				probe := percentile(took[queue.Probe], 50)
 				if probe == 0 && opts.from != nil && opts.to != nil {
-					probe = whole
+					probe = unit
 				}
-				builds += probe / whole
+				builds += probe / unit
 			}
 		} else {
 			builds++
@@ -321,8 +330,8 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	inBuilds := func(ds []time.Duration) []float64 {
 		var xs []float64
 		for _, d := range ds {
-			if whole > 0 {
-				xs = append(xs, d.Minutes()/whole)
+			if unit > 0 {
+				xs = append(xs, d.Minutes()/unit)
 			}
 		}
 		return xs
@@ -354,7 +363,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			}
 		}
 	}
-	win := window{build: time.Duration(whole * float64(time.Minute))}
+	win := window{build: time.Duration(unit * float64(time.Minute))}
 	if len(ticks) > 0 {
 		win.cfg = ticks[len(ticks)-1].Config
 	}
@@ -419,12 +428,12 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.FirstTick, row.LastTick = ticks[0].World.Now, ticks[len(ticks)-1].World.Now
 	}
 	if len(took[queue.Candidate])+len(took[queue.Check]) > 0 {
-		row.BuildMedianMinutes = &whole
+		row.BuildMedianMinutes, row.BuildMedianAllMinutes, row.NoBuildPassed = &unit, &whole, noBuildPassed
 	}
 	if len(waits) > 0 {
-		row.WaitP50Minutes, row.WaitP90Minutes = number(sc.WaitP50*whole), number(sc.WaitP90*whole)
-		row.LabelledP50Minutes, row.LabelledP90Minutes, row.LabelledSlowest20thMinutes = number(sc.LabelP50*whole), number(sc.LabelP90*whole), number(sc.LabelSlow*whole)
-		if whole > 0 {
+		row.WaitP50Minutes, row.WaitP90Minutes = number(sc.WaitP50*unit), number(sc.WaitP90*unit)
+		row.LabelledP50Minutes, row.LabelledP90Minutes, row.LabelledSlowest20thMinutes = number(sc.LabelP50*unit), number(sc.LabelP90*unit), number(sc.LabelSlow*unit)
+		if unit > 0 {
 			row.WaitP50, row.WaitP90 = number(sc.WaitP50), number(sc.WaitP90)
 			row.LabelledP50, row.LabelledP90, row.LabelledSlowest20th = number(sc.LabelP50), number(sc.LabelP90), number(sc.LabelSlow)
 		} else {
@@ -439,13 +448,13 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	}
 	if len(ejects) > 0 {
 		row.EjectedP90Minutes = durationQuantile(ejects, 90)
-		if whole > 0 {
+		if unit > 0 {
 			row.EjectedP90 = number(sc.EjectP90)
 		}
 	}
 	if landed > 0 {
 		row.WrongPer1000 = number(sc.Wrong)
-		if whole > 0 || !hasProbe {
+		if unit > 0 || !hasProbe {
 			row.BuildsPerLanding = number(sc.Builds)
 			if landed > loneLanded {
 				row.BuildsPerLandingWithoutLone = number((builds - float64(lonePushed)) / float64(landed-loneLanded))
