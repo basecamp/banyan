@@ -844,6 +844,37 @@ func TestLiveRowDividesByTheMedianOfThePassedBuilds(t *testing.T) {
 	}
 }
 
+func passedStoppedAndProbedDay() []queue.Recording {
+	recs := passedAndStoppedDay()
+	probe := queue.Build{SHA: "p", Kind: queue.Probe, Base: "t", Round: 1, Of: "f1", Pushed: replayStart.Add(10 * time.Minute)}
+	recs[1].Actions = append(recs[1].Actions, queue.Action{Do: "push", Build: probe})
+	probe.Verdict = queue.Success
+	answered := queue.Recording{World: queue.World{Now: replayStart.Add(16 * time.Minute), Trunk: "t", PRs: recs[1].World.PRs, Builds: []queue.Build{probe}}, Config: dials(1, 1, false)}
+	return slices.Insert(recs, 2, answered)
+}
+
+func TestLiveRowAndReplayWeighAProbeByTheMedianOfThePassedBuilds(t *testing.T) {
+	from, to := replayStart, replayStart.Add(70*time.Minute)
+	_, w, row, err := scoreLive(writeLive(t, passedStoppedAndProbedDay()), "", liveOptions{from: &from, to: &to, row: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *row.BuildMedianMinutes != 30 || *row.BuildMedianAllMinutes != 10 || row.WholeBuilds != 4 || row.Landed != 1 {
+		t.Fatalf("unit %v, all %v, whole builds %d, landed %d", *row.BuildMedianMinutes, *row.BuildMedianAllMinutes, row.WholeBuilds, row.Landed)
+	}
+	if math.Abs(*row.BuildsPerLanding-4.2) > 1e-9 {
+		t.Errorf("builds per landing %v, want 4.2: four whole builds and a 6-minute probe over the 30-minute unit, not 4.6 over the 10-minute median of every build", *row.BuildsPerLanding)
+	}
+	if w.build != 30*time.Minute || w.probe != 6*time.Minute {
+		t.Fatalf("replay's build %v and probe %v, want 30m and 6m, a probe at 0.2 of a build", w.build, w.probe)
+	}
+	s := NewSim(Shape{Recorded: true, Build: w.build, Probe: w.probe}, w.cfg, 1)
+	s.push(queue.Build{SHA: "probe", Kind: queue.Probe})
+	if s.builds["probe"].end != 6*time.Minute || s.Probes != 1 {
+		t.Errorf("replayed probe ends at %v after %d probes, want 6m, 0.2 of the 30-minute build", s.builds["probe"].end, s.Probes)
+	}
+}
+
 func TestLiveRowDividesByEveryAnsweredBuildWhereNonePassed(t *testing.T) {
 	from, to := replayStart, replayStart.Add(50*time.Minute)
 	_, w, row, err := scoreLive(writeLive(t, passedAndStoppedDay()), "", liveOptions{from: &from, to: &to, row: true})
