@@ -344,10 +344,11 @@ func TestATrunkThatPassesAgainUnderProbesIsNoLongerHeld(t *testing.T) {
 }
 
 // The trunk fails by itself: #1's candidate failed, and so did the probes of the trunk alone and
-// of #1 on it. #3, labelled first as #1 is, was then built alone and failed too. #1 on #3 is a
-// tree no build has tried, so it is built next, where #1 once waited on its own red candidate
-// and two fixes that pass only together never met. #1 on the trunk is not built again, and #2,
-// which nobody labelled as a fix, waits.
+// of #1 on it. #3, labelled first as #1 is, was then built alone and failed too, and is set
+// aside as a red candidate of its own. #1 and #3 together are a tree no build has tried, so it
+// is the one candidate built next, where #1 once waited on its own red candidate and two fixes
+// that pass only together never met. Neither is built again alone on the trunk, and #2, which
+// nobody labelled as a fix, waits.
 func TestAFixARedCandidateHoldsIsStackedOnAnotherWhileTheTrunkFails(t *testing.T) {
 	now := time.Date(2026, 11, 14, 23, 0, 0, 0, time.UTC)
 	m1, m3 := SHA(`merge(trunk,1,"")`), SHA(`merge(trunk,3,"")`)
@@ -366,7 +367,7 @@ func TestAFixARedCandidateHoldsIsStackedOnAnotherWhileTheTrunkFails(t *testing.T
 		}}
 	var pushed [][]int
 	for _, a := range Plan(w, Config{Slots: 3, MaxBatch: 8, Probes: true, Recheck: 10 * time.Minute}) {
-		if a.Do == "push" {
+		if a.Do == "push" && a.Build.Kind == Candidate {
 			var ns []int
 			for _, m := range a.Build.Chain {
 				ns = append(ns, m.Number)
@@ -374,8 +375,64 @@ func TestAFixARedCandidateHoldsIsStackedOnAnotherWhileTheTrunkFails(t *testing.T
 			pushed = append(pushed, ns)
 		}
 	}
-	if fmt.Sprint(pushed) != "[[3 1]]" {
-		t.Errorf("pushed %v, want [[3 1]]: the two fixes together, and nothing else while the trunk fails", pushed)
+	if fmt.Sprint(pushed) != "[[1 3]]" {
+		t.Errorf("pushed candidates %v, want [[1 3]]: the two fixes together, and nothing else while the trunk fails", pushed)
+	}
+}
+
+// The trunk fails by itself: #1's candidate failed, and so did the probes of the trunk alone and
+// of #1 on it. A candidate pushed before the trunk read red holds two pull requests labelled
+// first, #2 and #3, and it failed. Where that candidate stayed on the chain while the trunk
+// failed, nothing more could be built on it and the trunk stayed red until a person stepped in
+// (hey-native-apps, 2 December). Now it is set aside, and each fix is built on the trunk on its
+// own, the first that its red candidate did not test leading. And with an ordinary pull
+// request under the fix, #4, the fix is built on the trunk, not on that one (1 December).
+func TestAFixIsBuiltOnTheTrunkOffARedCandidateWhileTheTrunkFails(t *testing.T) {
+	now := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	m1 := SHA(`merge(trunk,1,"")`)
+	one := []Member{member(1, m1)}
+	probe := func(sha SHA, chain []Member) Build {
+		at := now.Add(time.Minute)
+		return Build{SHA: sha, Kind: Probe, Base: "trunk", Chain: chain, Round: 1, Of: m1, Verdict: Failure, Pushed: at, Started: at}
+	}
+	world := func(firsts []int, under ...int) World {
+		prs := queuedAt(now, 1, 2, 3, 4)
+		for i := range prs {
+			prs[i].First = slices.Contains(firsts, prs[i].Number)
+		}
+		var chain []Member
+		parent := SHA("trunk")
+		for _, n := range under {
+			sha := SHA(fmt.Sprintf("merge(%s,%d,%q)", parent, n, ""))
+			chain, parent = append(chain, member(n, sha)), sha
+		}
+		return World{Now: now.Add(30 * time.Minute), Trunk: "trunk", Repo: commits{}, PRs: prs,
+			Builds: []Build{
+				{SHA: m1, Base: "trunk", Chain: one, Verdict: Failure, Pushed: now, Started: now},
+				probe("p1a", nil), probe("p1b", one),
+				{SHA: parent, Base: "trunk", Chain: chain, Verdict: Failure, Pushed: now.Add(2 * time.Minute), Started: now.Add(2 * time.Minute)},
+			}}
+	}
+	for name, c := range map[string]struct {
+		w    World
+		want string
+	}{
+		"two fixes in one red candidate":    {world([]int{2, 3}, 2, 3), "[2]"},
+		"a fix on an ordinary pull request": {world([]int{3}, 4, 3), "[3]"},
+	} {
+		var pushed [][]int
+		for _, a := range Plan(c.w, Config{Slots: 1, MaxBatch: 8, Probes: true, Recheck: 10 * time.Minute}) {
+			if a.Do == "push" && a.Build.Kind == Candidate {
+				var ns []int
+				for _, m := range a.Build.Chain {
+					ns = append(ns, m.Number)
+				}
+				pushed = append(pushed, ns)
+			}
+		}
+		if fmt.Sprint(pushed) != "["+c.want+"]" {
+			t.Errorf("%s: pushed candidates %v, want [%s]: a fix built on the trunk while it fails", name, pushed, c.want)
+		}
 	}
 }
 

@@ -232,7 +232,11 @@ func (p *plan) read() {
 		}
 		p.builds = append(p.builds, b)
 	}
-	if ks := p.stacked(); !p.held && len(ks) > 0 && p.red(ks[0]) {
+	// While the trunk fails, a red candidate at the bottom of the chain is set aside only where
+	// a pull request labelled first waits to be built: left on the chain, it holds every fix
+	// above a tree that cannot pass.
+	fix := slices.ContainsFunc(p.order, func(pr PR) bool { return pr.First })
+	if ks := p.stacked(); (!p.held || fix) && len(ks) > 0 && p.red(ks[0]) {
 		all, _ := p.at(ks[0])
 		last := all[len(all)-1]
 		r := &red{of: last.Tests(), base: trunk, chain: slices.Clone(last.Chain), builds: all}
@@ -618,26 +622,12 @@ func (p *plan) fill() {
 		return
 	}
 	for p.pending < p.c.Slots {
-		parent, added, held, first := p.prefix(len(p.chain)), 0, len(p.chain), false
-		for _, pr := range p.order {
-			if !free(pr) {
-				continue
-			}
-			sha, ok := p.w.Repo.Merge(parent, pr, "")
-			if !ok {
-				p.waits[pr.Number] = "it conflicts with a pull request ahead of it"
-				continue
-			}
-			next := append(slices.Clone(p.chain), Member{pr.Number, pr.Head, sha})
-			if slices.ContainsFunc(p.reds, func(r *red) bool { return r.base == p.w.Trunk && same(next, r.chain) }) {
-				p.waits[pr.Number] = cmp.Or(p.waits[pr.Number], suspected)
-				continue
-			}
-			p.chain = next
-			in[pr.Number], parent, first = true, sha, first || pr.First
-			if added++; added == max(p.c.MaxBatch, 1) || (pr.First && p.held) {
-				break
-			}
+		held := len(p.chain)
+		added, first := p.stack(free, in, false)
+		if added == 0 && p.held {
+			// Every fix makes, on its own, a tree a red candidate tested: one stacked on
+			// another fix it has not met may still pass.
+			added, first = p.stack(free, in, true)
 		}
 		if added == 0 || (added < p.c.Gather && p.pending > 0 && !first) {
 			p.chain = p.chain[:held]
@@ -645,6 +635,44 @@ func (p *plan) fill() {
 		}
 		p.push(p.candidate(len(p.chain)))
 	}
+}
+
+// stack adds free pull requests to the chain, in order, up to a candidate's worth, and says
+// how many and whether one is labelled first. A pull request that would make the tree a red
+// candidate tested is passed over, or, with through, stacked on without a build of its own
+// while the trunk fails, so that a fix it holds meets the ones after it.
+func (p *plan) stack(free func(PR) bool, in map[int]bool, through bool) (added int, first bool) {
+	parent, tried := p.prefix(len(p.chain)), 0
+	for _, pr := range p.order {
+		if !free(pr) {
+			continue
+		}
+		sha, ok := p.w.Repo.Merge(parent, pr, "")
+		if !ok {
+			p.waits[pr.Number] = "it conflicts with a pull request ahead of it"
+			continue
+		}
+		next := append(slices.Clone(p.chain), Member{pr.Number, pr.Head, sha})
+		if slices.ContainsFunc(p.reds, func(r *red) bool { return r.base == p.w.Trunk && same(next, r.chain) }) {
+			p.waits[pr.Number] = cmp.Or(p.waits[pr.Number], suspected)
+			if !through {
+				continue
+			}
+			p.chain, in[pr.Number], parent = next, true, sha
+			tried++
+			continue
+		}
+		p.chain = next
+		in[pr.Number], parent, first, tried = true, sha, first || pr.First, 0
+		if added++; added == max(p.c.MaxBatch, 1) || (pr.First && p.held) {
+			break
+		}
+	}
+	for _, m := range p.chain[len(p.chain)-tried:] {
+		delete(in, m.Number)
+	}
+	p.chain = p.chain[:len(p.chain)-tried]
+	return added, first
 }
 
 const suspected = "a build that holds it failed, and the queue is finding the cause"
