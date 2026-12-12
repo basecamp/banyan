@@ -2981,6 +2981,27 @@ func TestAStopInALaterPassStillNamesThePullRequestAnEarlierPassPassedOver(t *tes
 	w.failing("the tick stopped: a build holds #1 at "+one.heads[0], "#2 was passed over, as git could not merge it")
 }
 
+func TestAPlanThatStopsAfterAPassOverStillNamesThePullRequestPassedOver(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	// The plan made again without #2 goes on to build #1, and asks GitHub whether its
+	// candidate was ever pushed.
+	w.intercept = func(rw http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte("query Pushed")) {
+			return false
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "refused"}}})
+		return true
+	}
+	w.failing("the tick stopped", "FORBIDDEN", "git could not merge #2", "refusing to merge unrelated histories")
+	if building := w.o.Branches("merge-queue/"); len(building) != 0 {
+		t.Errorf("building %v after a tick that stopped\n%s", building, w.log)
+	}
+}
+
 func TestAStoppedTickStillSaysTheLandingItCouldNotSay(t *testing.T) {
 	w := newWorld(t, `{}`)
 	w.unrelated(1)

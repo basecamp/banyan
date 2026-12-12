@@ -406,7 +406,15 @@ func (q *Queue) plan(r *Read) (*queue.Recording, *queue.Unmerged) {
 			r.World.PRs[i].Unmergeable = true
 		}
 	}
-	rec, again := record(r.World, q.dials())
+	rec, again := func() (*queue.Recording, *queue.Unmerged) {
+		// Whatever stops the plan made again, the stop says which refusal came before it.
+		defer func() {
+			if p := recover(); p != nil {
+				panic(fmt.Errorf("%v; after git could not merge #%d: %w", p, over.Number, *over))
+			}
+		}()
+		return record(r.World, q.dials())
+	}()
 	if again != nil {
 		panic(fmt.Errorf("git could not merge #%d: %v; nor #%d: %v", over.Number, over, again.Number, again))
 	}
