@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -2628,4 +2629,391 @@ func TestKeepCancelsRunningLowerCandidateAtOnce(t *testing.T) {
 	if w.o.Branches("merge-queue/")["refs/heads/merge-queue/main/"+lower.SHA[:12]] != "" || w.last(lower.SHA, w.q.Status).State != "pending" {
 		t.Fatal("running lower was marked or retained where CI cancels")
 	}
+}
+
+// unrelated queues pull request n with a head that shares no history with the trunk, which git
+// refuses to merge at all.
+func (w *world) unrelated(n int) *pull {
+	head := gittest.Sh(w.t, w.o.Work, "git", "commit-tree", "-m", fmt.Sprintf("pr %d", n), "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	gittest.Sh(w.t, w.o.Work, "git", "push", "--quiet", "--force", "origin", fmt.Sprintf("%s:refs/pull/%d/head", head, n))
+	w.o.Heads[n] = head
+	p := &pull{number: n, heads: []string{head}, labels: map[string]time.Time{}, base: "main"}
+	w.pulls[n] = p
+	w.now = w.now.Add(time.Second)
+	w.label(n)
+	return p
+}
+
+// failing is a round whose tick must fail with an error that holds every one of says.
+func (w *world) failing(says ...string) {
+	w.t.Helper()
+	w.now = w.now.Add(2 * time.Minute)
+	err := w.q.Tick()
+	for _, s := range says {
+		if err == nil || !strings.Contains(err.Error(), s) {
+			w.t.Fatalf("the tick ended with %v, which does not say %q\n%s", err, s, w.log)
+		}
+	}
+	for _, p := range w.pulls {
+		p.merged = p.merged || w.o.Landed(p.heads[len(p.heads)-1])
+	}
+	w.ci()
+}
+
+func TestAPullRequestGitCannotMergeWaitsInPlaceWhileTheRestLand(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.queue(1, "a", "1\n")
+	two := w.unrelated(2)
+	w.queue(3, "c", "3\n")
+	for i := 0; i < 3; i++ {
+		w.failing("#2 was passed over, as git could not merge it", "refusing to merge unrelated histories")
+	}
+	if !w.landed(1) || !w.landed(3) {
+		t.Errorf("#1 landed %v, #3 landed %v\n%s", w.landed(1), w.landed(3), w.log)
+	}
+	s := w.last(two.heads[0], "merge-queue")
+	if !w.queued(2) || len(two.comments) != 0 || s.State != "pending" || s.Description != "waits: git could not merge it" {
+		t.Errorf("#2 is queued %v with comments %+v and status %s %q\n%s", w.queued(2), two.comments, s.State, s.Description, w.log)
+	}
+	if strings.Contains(s.Description, "conflicts with") {
+		t.Errorf("#2's wait %q reads as a conflict, which another tool mends", s.Description)
+	}
+	if !strings.Contains(w.log.String(), `"unmerged":2`) {
+		t.Errorf("the log does not name #2\n%s", w.log)
+	}
+	if len(w.built) != 2 {
+		t.Errorf("CI built %d commits for two landings", len(w.built))
+	}
+	if said := len(w.statuses[two.heads[0]]); said != 1 {
+		t.Errorf("three ticks wrote %d statuses on #2's head, which waited on the same thing", said)
+	}
+
+	// Once git can merge it, nothing of the earlier ticks holds it.
+	two.heads = append(two.heads, w.o.PR(2, "b", "2\n"))
+	w.rounds(2)
+	if !w.landed(2) {
+		t.Errorf("#2 was mended and did not land\n%s", w.log)
+	}
+}
+
+func TestTwoPullRequestsGitCannotMergeStopTheTickBeforeItActs(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	w.unrelated(3)
+	w.failing("the tick stopped", "#2", "#3")
+	if branches := w.o.Branches("merge-queue/"); len(branches) != 0 {
+		t.Errorf("the stopped tick pushed %v", branches)
+	}
+	for sha, ss := range w.statuses {
+		for _, s := range ss {
+			if s.Context == "merge-queue" {
+				t.Errorf("the stopped tick wrote %q on %.12s", s.Description, sha)
+			}
+		}
+	}
+	if !w.queued(1) || !w.queued(2) || !w.queued(3) || w.landed(1) {
+		t.Errorf("the stopped tick moved a pull request\n%s", w.log)
+	}
+	if strings.Contains(w.log.String(), `"unmerged"`) {
+		t.Errorf("the log says a pull request was passed over by a tick that stopped\n%s", w.log)
+	}
+}
+
+func TestATickThatPassesOverAPullRequestReplaysToTheSameActions(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.q.Record = t.TempDir()
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	w.failing("#2 was passed over")
+	w.failing("#2 was passed over")
+	files, _ := os.ReadDir(w.q.Record)
+	waited := 0
+	for _, f := range files {
+		data, _ := os.ReadFile(w.q.Record + "/" + f.Name())
+		var rec queue.Recording
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range rec.World.PRs {
+			if pr.Number != 2 {
+				continue
+			}
+			if pr.Unmergeable {
+				waited++
+			}
+			// The daily row counts a head as waiting on the queue where nothing of its own holds
+			// it, its checks passed and its note is not a conflict with the trunk.
+			if pr.Wait != "" || pr.Checks != queue.Success || pr.Note == "waits: it conflicts with the trunk" {
+				t.Errorf("%s records #2 with wait %q, checks %v and note %q, which the daily row takes for a wait of its own", f.Name(), pr.Wait, pr.Checks, pr.Note)
+			}
+		}
+		if got, want := fmt.Sprint(rec.Replay()), fmt.Sprint(rec.Actions); got != want {
+			t.Errorf("%s replays to\n %s\nrecorded\n %s", f.Name(), got, want)
+		}
+	}
+	if waited == 0 || waited != len(files) {
+		t.Errorf("%d of %d recordings hold #2 waiting", waited, len(files))
+	}
+}
+
+func TestAPullRequestGitCannotMergeThatABuildHoldsStopsTheTickAndKeepsEveryBuild(t *testing.T) {
+	w := newWorld(t, `{"slots": 2, "cancels": true}`)
+	w.slow = func(string) bool { return true }
+	one := w.queue(1, "a", "1\n")
+	w.queue(2, "b", "2\n")
+	w.round()
+	building := w.o.Branches("merge-queue/")
+	if len(building) != 2 {
+		t.Fatalf("building %v, want #1's candidate and the one stacked on it", building)
+	}
+
+	// The queue's clone now reads #1's head as a commit of no history.
+	orphan := gittest.Sh(t, w.q.Git.Dir, "git", "commit-tree", "-m", "orphan", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	gittest.Sh(t, w.q.Git.Dir, "git", "replace", one.heads[0], orphan)
+	w.failing("the tick stopped: a build holds #1 at "+one.heads[0]+", which git could not merge: ", "refusing to merge unrelated histories")
+	if now := w.o.Branches("merge-queue/"); fmt.Sprint(now) != fmt.Sprint(building) {
+		t.Errorf("the stopped tick changed the builds from %v to %v", building, now)
+	}
+	if strings.Contains(w.log.String(), `"unmerged"`) || w.last(one.heads[0], "merge-queue").Description == "waits: git could not merge it" {
+		t.Errorf("#1 was passed over though builds hold it\n%s", w.log)
+	}
+
+	gittest.Sh(t, w.q.Git.Dir, "git", "replace", "-d", one.heads[0])
+	w.slow = func(string) bool { return false }
+	w.rounds(3)
+	if !w.landed(1) || !w.landed(2) {
+		t.Errorf("once git merged #1 again, #1 landed %v and #2 landed %v\n%s", w.landed(1), w.landed(2), w.log)
+	}
+}
+
+// refuse puts a git first on the path that refuses to merge head onto any parent but onto, as
+// git does a merge it cannot attempt. It returns how many merges it has refused, and lift,
+// after which it refuses none.
+func (w *world) refuse(head, onto string) (refused func() int, lift func()) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	dir := w.t.TempDir()
+	rule, log := filepath.Join(dir, "rule"), filepath.Join(dir, "refused")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in *" merge-tree "*)
+	for a; do parent=$last; last=$a; done
+	if [ -f %q ] && [ "$last" = %q ] && [ "$parent" != %q ]; then
+		echo >>%q
+		echo "fatal: refused" >&2
+		exit 128
+	fi
+esac
+exec %q "$@"
+`, rule, head, onto, log, git)
+	os.WriteFile(rule, nil, 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() int {
+			lines, _ := os.ReadFile(log)
+			return strings.Count(string(lines), "\n")
+		}, func() {
+			os.Remove(rule)
+		}
+}
+
+// replaysWithout checks that every recording replays to the actions it holds, and that in each
+// that passes over pull request n those, all but its notes on n, are the actions of the same
+// world without n. It returns those notes.
+func (w *world) replaysWithout(n int) (notes []string) {
+	w.t.Helper()
+	files, _ := os.ReadDir(w.q.Record)
+	if len(files) == 0 {
+		w.t.Fatal("the tick recorded nothing")
+	}
+	for _, f := range files {
+		data, _ := os.ReadFile(filepath.Join(w.q.Record, f.Name()))
+		var rec queue.Recording
+		if err := json.Unmarshal(data, &rec); err != nil {
+			w.t.Fatal(err)
+		}
+		if got, want := fmt.Sprint(rec.Replay()), fmt.Sprint(rec.Actions); got != want {
+			w.t.Errorf("%s replays to\n %s\nrecorded\n %s", f.Name(), got, want)
+		}
+		if !slices.ContainsFunc(rec.World.PRs, func(pr queue.PR) bool { return pr.Number == n && pr.Unmergeable }) {
+			continue
+		}
+		var rest []queue.Action
+		for _, a := range rec.Actions {
+			switch {
+			case a.PR == n && a.Do == "note":
+				notes = append(notes, a.Text)
+			case a.PR == n:
+				w.t.Errorf("%s plans %s of #%d, which was passed over", f.Name(), a.Do, n)
+			default:
+				rest = append(rest, a)
+			}
+		}
+		without := rec
+		without.World.PRs = slices.DeleteFunc(slices.Clone(rec.World.PRs), func(pr queue.PR) bool { return pr.Number == n })
+		if got, want := fmt.Sprint(rest), fmt.Sprint(without.Replay()); got != want {
+			w.t.Errorf("%s acts as\n %s\nwhere the same world without #%d acts as\n %s", f.Name(), got, n, want)
+		}
+	}
+	return notes
+}
+
+func TestAPullRequestGitCannotMergeOntoTheOneAheadIsPassedOverAndTheRestActAsWithoutIt(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.q.Record = t.TempDir()
+	w.queue(1, "a", "1\n")
+	two := w.queue(2, "b", "2\n")
+	w.queue(3, "c", "3\n")
+	// Git merges #2 onto the trunk, so it is admitted, and refuses it onto #1's candidate.
+	refused, _ := w.refuse(two.heads[0], w.o.Trunk())
+	w.failing("#2 was passed over, as git could not merge it", "fatal: refused")
+	if refused() == 0 {
+		t.Fatal("git was never asked to merge #2 onto the pull request ahead of it")
+	}
+	if onto := "--no-messages " + w.o.Trunk() + " " + two.heads[0]; strings.Contains(w.log.String(), onto) {
+		t.Errorf("git refused #2 onto the trunk, where it was to be admitted\n%s", w.log)
+	}
+	if strings.Contains(w.log.String(), "the tick stopped") {
+		t.Errorf("the tick stopped\n%s", w.log)
+	}
+	if notes := w.replaysWithout(2); fmt.Sprint(notes) != "[waits: git could not merge it]" {
+		t.Errorf("noted #2 as %q", notes)
+	}
+	for _, p := range w.pulls {
+		if !w.queued(p.number) || len(p.comments) != 0 {
+			t.Errorf("#%d is queued %v with comments %+v\n%s", p.number, w.queued(p.number), p.comments, w.log)
+		}
+	}
+	if building := w.o.Branches("merge-queue/"); len(building) != 2 {
+		t.Errorf("building %v, want #1's candidate and #3's on it", building)
+	}
+}
+
+func TestAPullRequestPassedOverJoinsAtTheSameHeadOnceGitCanMergeIt(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.queue(1, "a", "1\n")
+	two := w.queue(2, "b", "2\n")
+	_, lift := w.refuse(two.heads[0], "")
+	w.failing("#2 was passed over, as git could not merge it")
+	lift()
+	w.rounds(3)
+	if !w.landed(1) || !w.landed(2) || len(two.heads) != 1 {
+		t.Errorf("#1 landed %v, and #2 landed %v at its %d heads\n%s", w.landed(1), w.landed(2), len(two.heads), w.log)
+	}
+}
+
+func TestAPushRefusedAfterAPassOverFailsTheTickNamingBoth(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	// Git can't hold a branch named as the queue's own are prefixed, so every push is refused.
+	gittest.Sh(t, w.o.Bare, "git", "branch", "merge-queue", "main")
+	w.failing("push: ", "#2 was passed over, as git could not merge it")
+}
+
+func TestALandedReadGitHubRefusesAndAPassOverBothFailTheTick(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	w.intercept = func(rw http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte("query Landed")) {
+			return false
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "refused"}}})
+		return true
+	}
+	w.failing("FORBIDDEN", "#2 was passed over, as git could not merge it")
+}
+
+func TestABuildOfAnOlderHeadDoesNotHoldANewHeadGitCannotMerge(t *testing.T) {
+	w := newWorld(t, `{"slots": 2, "cancels": true}`)
+	w.q.Record = t.TempDir()
+	w.slow = func(string) bool { return true }
+	one := w.queue(1, "a", "1\n")
+	w.queue(2, "b", "2\n")
+	w.round()
+	building := w.o.Branches("merge-queue/")
+	if len(building) != 2 {
+		t.Fatalf("building %v, want #1's candidate and the one stacked on it", building)
+	}
+	recorded, _ := os.ReadDir(w.q.Record)
+	for _, f := range recorded {
+		os.Remove(filepath.Join(w.q.Record, f.Name()))
+	}
+
+	head := gittest.Sh(t, w.o.Work, "git", "commit-tree", "-m", "pr 1 again", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	gittest.Sh(t, w.o.Work, "git", "push", "--quiet", "--force", "origin", head+":refs/pull/1/head")
+	w.o.Heads[1] = head
+	one.heads = append(one.heads, head)
+	w.failing("#1 was passed over, as git could not merge it", "refusing to merge unrelated histories")
+	if strings.Contains(w.log.String(), "the tick stopped") {
+		t.Errorf("a build of #1's old head stopped the tick\n%s", w.log)
+	}
+	if notes := w.replaysWithout(1); len(notes) == 0 || notes[0] != "waits: git could not merge it" {
+		t.Errorf("noted #1 as %q", notes)
+	}
+	now := w.o.Branches("merge-queue/")
+	for name := range building {
+		if _, kept := now[name]; kept {
+			t.Errorf("kept %s, which merges #1's old head", name)
+		}
+	}
+}
+
+func TestAStopInALaterPassStillNamesThePullRequestAnEarlierPassPassedOver(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	one := w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	// After the first pass pushes #1's candidate, the queue's clone reads #1's head as a commit of
+	// no history, so the second pass meets a merge git cannot make that a build holds.
+	w.listing = func(n int) {
+		if n == 1 {
+			orphan := gittest.Sh(t, w.q.Git.Dir, "git", "commit-tree", "-m", "orphan", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+			gittest.Sh(t, w.q.Git.Dir, "git", "replace", one.heads[0], orphan)
+		}
+	}
+	w.failing("the tick stopped: a build holds #1 at "+one.heads[0], "#2 was passed over, as git could not merge it")
+}
+
+func TestAPlanThatStopsAfterAPassOverStillNamesThePullRequestPassedOver(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	// The plan made again without #2 goes on to build #1, and asks GitHub whether its
+	// candidate was ever pushed.
+	w.intercept = func(rw http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte("query Pushed")) {
+			return false
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "refused"}}})
+		return true
+	}
+	w.failing("the tick stopped", "FORBIDDEN", "git could not merge #2", "refusing to merge unrelated histories")
+	if building := w.o.Branches("merge-queue/"); len(building) != 0 || strings.Contains(w.log.String(), `"do":"push"`) {
+		t.Errorf("building %v after a tick that stopped\n%s", building, w.log)
+	}
+}
+
+func TestAStoppedTickStillSaysTheLandingItCouldNotSay(t *testing.T) {
+	w := newWorld(t, `{}`)
+	w.unrelated(1)
+	w.unrelated(2)
+	w.intercept = func(rw http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte("query Landed")) {
+			return false
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "refused"}}})
+		return true
+	}
+	w.failing("the tick stopped: git could not merge #1", "nor #2", "FORBIDDEN")
 }

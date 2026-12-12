@@ -3,7 +3,9 @@
 package run
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -295,9 +297,10 @@ func describe(b queue.Build) string {
 // Tick says what landed unsaid, then does the queue's work. A landing it could not say fails
 // the tick and keeps it from none of that work, unless GitHub is failing or limiting the queue.
 func (q *Queue) Tick() (err error) {
+	var unsaid error
 	defer func() {
 		if p := recover(); p != nil {
-			err = fmt.Errorf("the tick stopped: %v", p)
+			err = both(fmt.Errorf("the tick stopped: %v", p), unsaid)
 		}
 		if err != nil {
 			fmt.Fprintf(q.Log, "{\"error\":%q}\n", err.Error())
@@ -307,26 +310,53 @@ func (q *Queue) Tick() (err error) {
 			fmt.Fprintln(q.Log, string(line))
 		}
 	}()
-	unsaid := q.settle()
+	unsaid = q.settle()
 	if github.Unavailable(unsaid) {
 		return unsaid
 	}
-	if err := q.work(); err != nil {
-		return err
+	return both(q.work(), unsaid)
+}
+
+// both is a and b where both failed, or the one that did.
+func both(a, b error) error {
+	if a == nil || b == nil {
+		return cmp.Or(a, b)
 	}
-	return unsaid
+	return fmt.Errorf("%w; %w", a, b)
 }
 
 // work reads, plans and acts until the plan is empty: a landing changes the world, so it
-// reads it again and goes on, six times at most.
-func (q *Queue) work() error {
+// reads it again and goes on, six times at most. It fails naming each pull request it passed
+// over as git could not merge it, alongside whatever else failed or stopped it.
+func (q *Queue) work() (err error) {
 	q.refused, q.ejected = "", map[int]bool{}
+	var passed []queue.Unmerged
+	defer func() {
+		var whys []string
+		for _, u := range passed {
+			whys = append(whys, fmt.Sprintf("#%d was passed over, as %s: %v", u.Number, queue.UnmergeableWait, u))
+		}
+		var over error
+		if len(whys) > 0 {
+			over = errors.New(strings.Join(whys, "; "))
+		}
+		if p := recover(); p != nil {
+			if over == nil {
+				panic(p)
+			}
+			panic(fmt.Errorf("%v; %w", p, over))
+		}
+		err = both(err, over)
+	}()
 	for pass := 0; pass < 6; pass++ {
 		r, err := q.Read()
 		if err != nil {
 			return err
 		}
-		rec := queue.Record(r.World, q.dials())
+		rec, over := q.plan(r)
+		if over != nil && !slices.ContainsFunc(passed, func(u queue.Unmerged) bool { return u.Number == over.Number }) {
+			passed = append(passed, *over)
+		}
 		if q.Record != "" {
 			data, _ := json.MarshalIndent(rec, "", " ")
 			name := fmt.Sprintf("%s-%d.json", r.World.Now.UTC().Format("20060102T150405Z"), pass)
@@ -350,10 +380,61 @@ func (q *Queue) work() error {
 			}
 		}
 		if len(rec.Actions) == 0 || q.DryRun {
-			return nil
+			break
 		}
 	}
 	return nil
+}
+
+// plan is the pass's plan. A pull request git could not merge that no build holds is passed
+// over, and the plan is made again without it. One a pass: a second is a fault of git's or the
+// network's, which reaches every pull request and stops the tick before this pass acts.
+func (q *Queue) plan(r *Read) (*queue.Recording, *queue.Unmerged) {
+	rec, over := record(r.World, q.dials())
+	if over == nil {
+		return rec, nil
+	}
+	// Waiting would take the pull request out of every build that holds it, and the builds of
+	// the pull requests behind it with them.
+	for _, b := range r.World.Builds {
+		if slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return m.Number == over.Number && m.Head == over.Head }) {
+			panic(fmt.Errorf("a build holds #%d at %s, which git could not merge: %w", over.Number, over.Head, *over))
+		}
+	}
+	for i, pr := range r.World.PRs {
+		if pr.Number == over.Number {
+			r.World.PRs[i].Unmergeable = true
+		}
+	}
+	rec, again := func() (*queue.Recording, *queue.Unmerged) {
+		// Whatever stops the plan made again, the stop says which refusal came before it.
+		defer func() {
+			if p := recover(); p != nil {
+				panic(fmt.Errorf("%v; after git could not merge #%d: %w", p, over.Number, *over))
+			}
+		}()
+		return record(r.World, q.dials())
+	}()
+	if again != nil {
+		panic(fmt.Errorf("git could not merge #%d: %v; nor #%d: %v", over.Number, over, again.Number, again))
+	}
+	line, _ := json.Marshal(map[string]any{"unmerged": over.Number, "head": over.Head, "why": over.Error()})
+	fmt.Fprintln(q.Log, string(line))
+	return rec, over
+}
+
+// record plans the world, and returns the merge git could not make in place of a plan.
+func record(w queue.World, c queue.Config) (rec *queue.Recording, over *queue.Unmerged) {
+	defer func() {
+		if p := recover(); p != nil {
+			u, ok := p.(queue.Unmerged)
+			if !ok {
+				panic(p)
+			}
+			over = &u
+		}
+	}()
+	return queue.Record(w, c), nil
 }
 
 // reason is the line of an error that says why: the rule a remote names as it refuses a push,

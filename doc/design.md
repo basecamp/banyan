@@ -74,6 +74,8 @@ Only a culprit, by the rule above.
 
 Everything else waits in place: a conflict with the trunk or with a pull request ahead, the pull request's own checks running or red, a hold label, a red trunk, a red candidate being narrowed. The `merge-queue` status on its head says which.
 
+A merge git cannot make at all, which is not a conflict, waits too. Git is asked again, and then that pull request is passed over for the pass while the rest of the queue goes on, and the tick fails: its error names the pull request and holds git's own. Where the tick gets to write the status on its head, that says `waits: git could not merge it`. The queue sends no alert of its own for a pass-over. One a pass: a second in the same plan stops the tick before that pass's plan is applied, though an earlier pass may already have acted. One a build holds at that head stops it too.
+
 A conflict with the trunk used to leave too. On hey2's first day, 8 pull requests left that way while 57 landed. Six were mended, and of those four were labelled again 10 to 91 minutes after their new head was ready, and two never were. Waiting in place, a mended head joins the moment its own checks pass.
 
 A push to a queued pull request keeps it queued. The label says to land the pull request, and the checks named in `admit` say which head may land. The builds that merged the old head are dropped, the new head waits for its own checks, and it joins behind the builds already running. So where `admit` is empty, whatever is pushed to a labelled pull request lands once the queue's build passes.

@@ -46,8 +46,11 @@ type PR struct {
 	First   bool
 	// Wait is why the pull request is not ready to join the chain, empty when it is: a hold
 	// label, a draft, a base that is not the trunk, a review thread left open.
-	Wait   string
-	Checks Verdict
+	Wait string
+	// Unmergeable says git could not merge its head this pass, for a reason that is not a
+	// conflict. It waits as the queue's own wait, not as a hold of its own.
+	Unmergeable bool `json:",omitzero"`
+	Checks      Verdict
 	// Gate names the check that keeps it out, where the repository's are named.
 	Gate string
 	// Note is the description of the queue's status on its head, as last written.
@@ -120,13 +123,28 @@ func (b Build) above(trunk SHA) ([]Member, bool) {
 // alone, so the same queue always gives the same SHAs.
 type Repo interface {
 	// Merge is the commit that merges the pull request's head onto parent, carrying note,
-	// or false when they conflict.
+	// or false when they conflict. Where git cannot make the merge at all, it panics with
+	// Unmerged.
 	Merge(parent SHA, pr PR, note string) (SHA, bool)
 	// Mark is an empty commit on parent that carries note.
 	Mark(parent SHA, note string) SHA
 	// Seen says whether the queue ever pushed this commit for CI.
 	Seen(SHA) bool
 }
+
+// Unmerged is a merge of the pull request's head that git could not make, for a reason that is
+// not a conflict. It reads as git's error.
+type Unmerged struct {
+	Number int
+	Head   SHA
+	Err    error
+}
+
+func (u Unmerged) Error() string { return u.Err.Error() }
+func (u Unmerged) Unwrap() error { return u.Err }
+
+// UnmergeableWait is why a pull request git could not merge waits.
+const UnmergeableWait = "git could not merge it"
 
 // World is everything a tick reads.
 type World struct {

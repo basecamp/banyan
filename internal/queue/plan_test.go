@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -773,5 +774,68 @@ func TestKeepZeroAddsNothingToARecording(t *testing.T) {
 	want = `{"Slots":0,"MaxBatch":0,"Gather":0,"Probes":false,"Cancels":false,"Timeout":0,"Recheck":0}`
 	if string(c) != want {
 		t.Fatalf("zero config JSON = %s, want %s", c, want)
+	}
+}
+
+// asked is a git that notes each pull request it is asked to merge.
+type asked struct {
+	commits
+	merged map[int]bool
+}
+
+func (a asked) Merge(parent SHA, pr PR, note string) (SHA, bool) {
+	a.merged[pr.Number] = true
+	return a.commits.Merge(parent, pr, note)
+}
+
+// Git could not merge #2's head this pass. The rest are planned as if #2 were not queued, #2 is
+// noted as waiting on git, nobody is ejected, and git is not asked to merge #2 again. A hold of
+// its own, or its own check, still says why it waits.
+func TestAPullRequestGitCouldNotMergeWaitsAndTheRestArePlannedWithoutIt(t *testing.T) {
+	now := time.Date(2026, 11, 14, 17, 0, 0, 0, time.UTC)
+	cfg := Config{Slots: 2, MaxBatch: 2, Recheck: 10 * time.Minute}
+	git := asked{merged: map[int]bool{}}
+	w := World{Now: now, Trunk: "trunk", Repo: git, PRs: queuedAt(now, 1, 2, 3)}
+	w.PRs[1].Unmergeable = true
+	acts := Plan(w, cfg)
+	var rest []Action
+	var note string
+	for _, a := range acts {
+		switch {
+		case a.PR == 2 && a.Do == "note":
+			note = a.Text
+		case a.PR == 2:
+			t.Errorf("planned %s of #2, which waits", a.Do)
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if want := Plan(World{Now: now, Trunk: "trunk", Repo: commits{}, PRs: queuedAt(now, 1, 3)}, cfg); !reflect.DeepEqual(rest, want) {
+		t.Errorf("planned the rest as\n %v\nwhere without #2 they are\n %v", rest, want)
+	}
+	if note != "waits: git could not merge it" {
+		t.Errorf("noted #2 as %q", note)
+	}
+	if numbers, _ := ejections(acts); len(numbers) > 0 {
+		t.Errorf("ejected %v", numbers)
+	}
+	if git.merged[2] {
+		t.Error("asked git to merge #2 again")
+	}
+
+	held, red := w.PRs[1], w.PRs[1]
+	held.Wait = "it is labelled hold"
+	red.Checks, red.Gate = Failure, "build"
+	for _, own := range []PR{held, red} {
+		w.PRs[1] = own
+		noted := ""
+		for _, a := range Plan(w, cfg) {
+			if a.PR == 2 && a.Do == "note" {
+				noted = a.Text
+			}
+		}
+		if want := "waits: " + cmp.Or(own.Wait, "build failed"); noted != want {
+			t.Errorf("noted #2 as %q, where its own hold or check speaks first: %q", noted, want)
+		}
 	}
 }

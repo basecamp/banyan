@@ -313,8 +313,12 @@ func TestAMergeThatGitCannotAttemptIsNoConflict(t *testing.T) {
 	o := newOrigin(t)
 	trunk := o.fetch()
 	defer func() {
-		if recover() == nil {
-			t.Error("a merge of a commit the repository does not hold was called a conflict")
+		p := recover()
+		if p == nil {
+			t.Fatal("a merge of a commit the repository does not hold was called a conflict")
+		}
+		if u, ok := p.(queue.Unmerged); !ok || u.Number != 9 || u.Head != "0123456789012345678901234567890123456789" || !strings.HasPrefix(fmt.Sprint(u), "git ") {
+			t.Errorf("the merge gave up with %#v, not as git could not merge #9", p)
 		}
 	}()
 	o.Repo.Merge(trunk, queue.PR{Number: 9, Head: "0123456789012345678901234567890123456789"}, "")
