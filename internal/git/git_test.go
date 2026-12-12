@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -406,6 +407,58 @@ func TestAMergeInACloneWithoutBlobsIsGitsOwnAnswer(t *testing.T) {
 	if got, ok := r.Merge(trunk, pr, ""); got != want || ok != wantOK {
 		t.Errorf("in a clone without blobs the merge is %q %v, and %q %v in a whole one", got, ok, want, wantOK)
 	}
+}
+
+// refusing puts a git first on the path that refuses its first n merges, as git does one it
+// cannot attempt, and returns how many merges it was asked for.
+func refusing(t *testing.T, n int) func() int {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	asked := filepath.Join(dir, "asked")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in *" merge-tree "*)
+	echo >>%q
+	[ $(($(wc -l <%q))) -le %d ] && echo "fatal: refused" >&2 && exit 128
+esac
+exec %q "$@"
+`, asked, asked, n, git)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() int {
+		lines, _ := os.ReadFile(asked)
+		return strings.Count(string(lines), "\n")
+	}
+}
+
+func TestAMergeGitRefusesIsAskedForThreeTimesAtMost(t *testing.T) {
+	o := newOrigin(t)
+	a := o.pr(1, "a", "a\n")
+	trunk := o.fetch()
+	want, _ := o.Repo.Merge(trunk, a, "")
+
+	asked := refusing(t, 2)
+	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
+		t.Errorf("a merge git refused twice and then made is %q %v, not %q", got, ok, want)
+	}
+	if n := asked(); n != 3 {
+		t.Errorf("git was asked for the merge %d times, not 3", n)
+	}
+
+	asked = refusing(t, 9)
+	defer func() {
+		if recover() == nil {
+			t.Error("a merge git refused every time was answered")
+		}
+		if n := asked(); n != 3 {
+			t.Errorf("git was asked for a merge it always refuses %d times, not 3", n)
+		}
+	}()
+	o.Repo.Merge(trunk, a, "")
 }
 
 func TestAMergeEndsWithWhatItMergesAndMarksCarryNone(t *testing.T) {
