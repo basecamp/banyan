@@ -2997,7 +2997,7 @@ func TestAPlanThatStopsAfterAPassOverStillNamesThePullRequestPassedOver(t *testi
 		return true
 	}
 	w.failing("the tick stopped", "FORBIDDEN", "git could not merge #2", "refusing to merge unrelated histories")
-	if building := w.o.Branches("merge-queue/"); len(building) != 0 {
+	if building := w.o.Branches("merge-queue/"); len(building) != 0 || strings.Contains(w.log.String(), `"do":"push"`) {
 		t.Errorf("building %v after a tick that stopped\n%s", building, w.log)
 	}
 }
