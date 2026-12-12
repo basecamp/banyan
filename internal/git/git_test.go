@@ -393,8 +393,8 @@ func TestAMergeInACloneWithoutBlobsIsGitsOwnAnswer(t *testing.T) {
 	}
 	out, err := gittest.Try(bare.Dir, "git", "-c", "core.attributesFile=/dev/null", "--attr-source="+trunk, "merge-tree", "--write-tree", "--no-messages", trunk, pr.Head)
 	var exit *exec.ExitError
-	if err == nil || (errors.As(err, &exit) && exit.ExitCode() == 1) {
-		t.Skipf("this git merges the shape without asking the remote for its own blob: %v %s", err, out)
+	if err == nil || (errors.As(err, &exit) && exit.ExitCode() == 1 && out != "") {
+		t.Skipf("this git merged the shape or found its conflict on the first run: %v %s", err, out)
 	}
 	if !strings.Contains(out, "not our ref") {
 		t.Fatalf("git failed on the shape, and not as refused its own blob: %v %s", err, out)
@@ -450,11 +450,14 @@ func TestAMergeGitRefusesIsAskedForOnceMore(t *testing.T) {
 	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
 		t.Errorf("a merge git makes is %q %v, not %q", got, ok, want)
 	}
+	if n := asked(); n != 1 {
+		t.Errorf("git was asked %d times for a merge it made, not once", n)
+	}
 	if _, ok := o.Repo.Merge(want, b, ""); ok {
 		t.Error("a conflict was called a merge")
 	}
 	if n := asked(); n != 2 {
-		t.Errorf("git was asked %d times for a merge it made and a conflict it found, not once each", n)
+		t.Errorf("git was asked %d times for a conflict it found, not once", n-1)
 	}
 
 	asked = refusing(t, 1)
@@ -467,8 +470,8 @@ func TestAMergeGitRefusesIsAskedForOnceMore(t *testing.T) {
 
 	asked = refusing(t, 9)
 	defer func() {
-		if recover() == nil {
-			t.Error("a merge git refused every time was answered")
+		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "fatal: refused") {
+			t.Errorf("a merge git refused every time ended with %v, not git's refusal", p)
 		}
 		if n := asked(); n != 2 {
 			t.Errorf("git was asked for a merge it always refuses %d times, not 2", n)

@@ -226,8 +226,8 @@ func message(says string, number int, note string) string {
 // parent versions and no others. It is false on a conflict.
 func (r *Repo) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
 	// Only git's own word for a conflict is one: it exits 1 and still names the tree it
-	// reached. Any other failure is the queue's, and ends the tick before it can cost a
-	// pull request its place.
+	// reached. Any other failure is the queue's: it is asked once more, and failing again it
+	// ends the tick before it can cost a pull request its place.
 	conflict := func(tree string, err error) bool {
 		var exit *exec.ExitError
 		return errors.As(err, &exit) && exit.ExitCode() == 1 && tree != ""
