@@ -2629,3 +2629,159 @@ func TestKeepCancelsRunningLowerCandidateAtOnce(t *testing.T) {
 		t.Fatal("running lower was marked or retained where CI cancels")
 	}
 }
+
+// unrelated queues pull request n with a head that shares no history with the trunk, which git
+// refuses to merge at all.
+func (w *world) unrelated(n int) *pull {
+	head := gittest.Sh(w.t, w.o.Work, "git", "commit-tree", "-m", fmt.Sprintf("pr %d", n), "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	gittest.Sh(w.t, w.o.Work, "git", "push", "--quiet", "--force", "origin", fmt.Sprintf("%s:refs/pull/%d/head", head, n))
+	w.o.Heads[n] = head
+	p := &pull{number: n, heads: []string{head}, labels: map[string]time.Time{}, base: "main"}
+	w.pulls[n] = p
+	w.now = w.now.Add(time.Second)
+	w.label(n)
+	return p
+}
+
+// failing is a round whose tick must fail with an error that holds every one of says.
+func (w *world) failing(says ...string) {
+	w.t.Helper()
+	w.now = w.now.Add(2 * time.Minute)
+	err := w.q.Tick()
+	for _, s := range says {
+		if err == nil || !strings.Contains(err.Error(), s) {
+			w.t.Fatalf("the tick ended with %v, which does not say %q\n%s", err, s, w.log)
+		}
+	}
+	for _, p := range w.pulls {
+		p.merged = p.merged || w.o.Landed(p.heads[len(p.heads)-1])
+	}
+	w.ci()
+}
+
+func TestAPullRequestGitCannotMergeWaitsInPlaceWhileTheRestLand(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.queue(1, "a", "1\n")
+	two := w.unrelated(2)
+	w.queue(3, "c", "3\n")
+	for i := 0; i < 3; i++ {
+		w.failing("#2 waits, as git could not merge it", "refusing to merge unrelated histories")
+	}
+	if !w.landed(1) || !w.landed(3) {
+		t.Errorf("#1 landed %v, #3 landed %v\n%s", w.landed(1), w.landed(3), w.log)
+	}
+	s := w.last(two.heads[0], "merge-queue")
+	if !w.queued(2) || len(two.comments) != 0 || s.State != "pending" || s.Description != "waits: git could not merge it" {
+		t.Errorf("#2 is queued %v with comments %+v and status %s %q\n%s", w.queued(2), two.comments, s.State, s.Description, w.log)
+	}
+	if strings.Contains(s.Description, "conflicts with") {
+		t.Errorf("#2's wait %q reads as a conflict, which another tool mends", s.Description)
+	}
+	if !strings.Contains(w.log.String(), `"unmerged":2`) {
+		t.Errorf("the log does not name #2\n%s", w.log)
+	}
+	if len(w.built) != 2 {
+		t.Errorf("CI built %d commits for two landings", len(w.built))
+	}
+	if said := len(w.statuses[two.heads[0]]); said != 1 {
+		t.Errorf("three ticks wrote %d statuses on #2's head, which waited on the same thing", said)
+	}
+
+	// Once git can merge it, nothing of the earlier ticks holds it.
+	two.heads = append(two.heads, w.o.PR(2, "b", "2\n"))
+	w.rounds(2)
+	if !w.landed(2) {
+		t.Errorf("#2 was mended and did not land\n%s", w.log)
+	}
+}
+
+func TestTwoPullRequestsGitCannotMergeStopTheTickBeforeItActs(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	w.unrelated(3)
+	w.failing("the tick stopped", "#2", "#3")
+	if branches := w.o.Branches("merge-queue/"); len(branches) != 0 {
+		t.Errorf("the stopped tick pushed %v", branches)
+	}
+	for sha, ss := range w.statuses {
+		for _, s := range ss {
+			if s.Context == "merge-queue" {
+				t.Errorf("the stopped tick wrote %q on %.12s", s.Description, sha)
+			}
+		}
+	}
+	if !w.queued(1) || !w.queued(2) || !w.queued(3) || w.landed(1) {
+		t.Errorf("the stopped tick moved a pull request\n%s", w.log)
+	}
+	if strings.Contains(w.log.String(), `"unmerged"`) {
+		t.Errorf("the log says a pull request was passed over by a tick that stopped\n%s", w.log)
+	}
+}
+
+func TestATickThatPassesOverAPullRequestReplaysToTheSameActions(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.q.Record = t.TempDir()
+	w.queue(1, "a", "1\n")
+	w.unrelated(2)
+	w.failing("#2 waits")
+	w.failing("#2 waits")
+	files, _ := os.ReadDir(w.q.Record)
+	waited := 0
+	for _, f := range files {
+		data, _ := os.ReadFile(w.q.Record + "/" + f.Name())
+		var rec queue.Recording
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range rec.World.PRs {
+			if pr.Number != 2 {
+				continue
+			}
+			if pr.Unmergeable {
+				waited++
+			}
+			// The daily row counts a head as waiting on the queue where nothing of its own holds
+			// it, its checks passed and its note is not a conflict with the trunk.
+			if pr.Wait != "" || pr.Checks != queue.Success || pr.Note == "waits: it conflicts with the trunk" {
+				t.Errorf("%s records #2 with wait %q, checks %v and note %q, which the daily row takes for a wait of its own", f.Name(), pr.Wait, pr.Checks, pr.Note)
+			}
+		}
+		if got, want := fmt.Sprint(rec.Replay()), fmt.Sprint(rec.Actions); got != want {
+			t.Errorf("%s replays to\n %s\nrecorded\n %s", f.Name(), got, want)
+		}
+	}
+	if waited == 0 || waited != len(files) {
+		t.Errorf("%d of %d recordings hold #2 waiting", waited, len(files))
+	}
+}
+
+func TestAPullRequestGitCannotMergeThatABuildHoldsStopsTheTickAndKeepsEveryBuild(t *testing.T) {
+	w := newWorld(t, `{"slots": 2}`)
+	w.slow = func(string) bool { return true }
+	one := w.queue(1, "a", "1\n")
+	w.queue(2, "b", "2\n")
+	w.round()
+	building := w.o.Branches("merge-queue/")
+	if len(building) != 2 {
+		t.Fatalf("building %v, want #1's candidate and the one stacked on it", building)
+	}
+
+	// The queue's clone now reads #1's head as a commit of no history.
+	orphan := gittest.Sh(t, w.q.Git.Dir, "git", "commit-tree", "-m", "orphan", "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	gittest.Sh(t, w.q.Git.Dir, "git", "replace", one.heads[0], orphan)
+	w.failing("the tick stopped", "refusing to merge unrelated histories")
+	if now := w.o.Branches("merge-queue/"); fmt.Sprint(now) != fmt.Sprint(building) {
+		t.Errorf("the stopped tick changed the builds from %v to %v", building, now)
+	}
+	if strings.Contains(w.log.String(), `"unmerged"`) || w.last(one.heads[0], "merge-queue").Description == "waits: git could not merge it" {
+		t.Errorf("#1 was passed over though builds hold it\n%s", w.log)
+	}
+
+	gittest.Sh(t, w.q.Git.Dir, "git", "replace", "-d", one.heads[0])
+	w.slow = func(string) bool { return false }
+	w.rounds(3)
+	if !w.landed(1) || !w.landed(2) {
+		t.Errorf("once git merged #1 again, #1 landed %v and #2 landed %v\n%s", w.landed(1), w.landed(2), w.log)
+	}
+}

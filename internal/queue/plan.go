@@ -104,6 +104,8 @@ func (p *plan) admit() {
 			p.waits[pr.Number] = cmp.Or(pr.Gate, "a check of its own") + " has not passed"
 		case pr.Checks != Success:
 			p.waits[pr.Number] = cmp.Or(pr.Gate, "a check of its own") + " failed"
+		case pr.Unmergeable:
+			p.waits[pr.Number] = UnmergeableWait
 		default:
 			if _, ok := p.w.Repo.Merge(p.w.Trunk, pr, ""); !ok {
 				p.waits[pr.Number] = "it conflicts with the trunk"

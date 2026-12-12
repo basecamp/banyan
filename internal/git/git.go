@@ -227,7 +227,7 @@ func message(says string, number int, note string) string {
 func (r *Repo) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
 	// Only git's own word for a conflict is one: it exits 1 and still names the tree it
 	// reached. Any other failure is the queue's: it is asked once more, and failing again it
-	// ends the tick before it can cost a pull request its place.
+	// is never taken for a conflict, which would cost the pull request its place.
 	conflict := func(tree string, err error) bool {
 		var exit *exec.ExitError
 		return errors.As(err, &exit) && exit.ExitCode() == 1 && tree != ""
@@ -247,7 +247,10 @@ func (r *Repo) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, boo
 	if conflict(tree, err) {
 		return "", false
 	}
-	return r.must(r.commitTree(r.must(tree, err), []string{parent, pr.Head}, message(r.says(pr), pr.Number, note))), true
+	if err != nil {
+		panic(queue.Unmerged{Number: pr.Number, Head: pr.Head, Err: err})
+	}
+	return r.must(r.commitTree(tree, []string{parent, pr.Head}, message(r.says(pr), pr.Number, note))), true
 }
 
 func (r *Repo) must(out string, err error) string {
