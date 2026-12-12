@@ -2874,6 +2874,9 @@ func TestAPullRequestGitCannotMergeOntoTheOneAheadIsPassedOverAndTheRestActAsWit
 	if refused() == 0 {
 		t.Fatal("git was never asked to merge #2 onto the pull request ahead of it")
 	}
+	if onto := "--no-messages " + w.o.Trunk() + " " + two.heads[0]; strings.Contains(w.log.String(), onto) {
+		t.Errorf("git refused #2 onto the trunk, where it was to be admitted\n%s", w.log)
+	}
 	if strings.Contains(w.log.String(), "the tick stopped") {
 		t.Errorf("the tick stopped\n%s", w.log)
 	}
@@ -2991,5 +2994,5 @@ func TestAStoppedTickStillSaysTheLandingItCouldNotSay(t *testing.T) {
 		json.NewEncoder(rw).Encode(map[string]any{"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "refused"}}})
 		return true
 	}
-	w.failing("the tick stopped", "FORBIDDEN")
+	w.failing("the tick stopped: git could not merge #1", "nor #2", "FORBIDDEN")
 }
