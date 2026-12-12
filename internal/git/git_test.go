@@ -2,6 +2,7 @@ package git
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -391,8 +392,12 @@ func TestAMergeInACloneWithoutBlobsIsGitsOwnAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := gittest.Try(bare.Dir, "git", "-c", "core.attributesFile=/dev/null", "--attr-source="+trunk, "merge-tree", "--write-tree", "--no-messages", trunk, pr.Head)
-	if err == nil || !strings.Contains(out, "not our ref") {
+	var exit *exec.ExitError
+	if err == nil || (errors.As(err, &exit) && exit.ExitCode() == 1) {
 		t.Skipf("this git merges the shape without asking the remote for its own blob: %v %s", err, out)
+	}
+	if !strings.Contains(out, "not our ref") {
+		t.Fatalf("git failed on the shape, and not as refused its own blob: %v %s", err, out)
 	}
 
 	r := o.blobless()
@@ -435,18 +440,29 @@ exec %q "$@"
 	}
 }
 
-func TestAMergeGitRefusesIsAskedForThreeTimesAtMost(t *testing.T) {
+func TestAMergeGitRefusesIsAskedForOnceMore(t *testing.T) {
 	o := newOrigin(t)
-	a := o.pr(1, "a", "a\n")
+	a, b := o.pr(1, "a", "a\n"), o.pr(2, "a", "b\n")
 	trunk := o.fetch()
 	want, _ := o.Repo.Merge(trunk, a, "")
 
-	asked := refusing(t, 2)
+	asked := refusing(t, 0)
 	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
-		t.Errorf("a merge git refused twice and then made is %q %v, not %q", got, ok, want)
+		t.Errorf("a merge git makes is %q %v, not %q", got, ok, want)
 	}
-	if n := asked(); n != 3 {
-		t.Errorf("git was asked for the merge %d times, not 3", n)
+	if _, ok := o.Repo.Merge(want, b, ""); ok {
+		t.Error("a conflict was called a merge")
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("git was asked %d times for a merge it made and a conflict it found, not once each", n)
+	}
+
+	asked = refusing(t, 1)
+	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
+		t.Errorf("a merge git refused and then made is %q %v, not %q", got, ok, want)
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("git was asked for a merge it refused once %d times, not 2", n)
 	}
 
 	asked = refusing(t, 9)
@@ -454,8 +470,8 @@ func TestAMergeGitRefusesIsAskedForThreeTimesAtMost(t *testing.T) {
 		if recover() == nil {
 			t.Error("a merge git refused every time was answered")
 		}
-		if n := asked(); n != 3 {
-			t.Errorf("git was asked for a merge it always refuses %d times, not 3", n)
+		if n := asked(); n != 2 {
+			t.Errorf("git was asked for a merge it always refuses %d times, not 2", n)
 		}
 	}()
 	o.Repo.Merge(trunk, a, "")
