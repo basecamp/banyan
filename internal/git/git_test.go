@@ -1,8 +1,14 @@
 package git
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -312,6 +318,166 @@ func TestAMergeThatGitCannotAttemptIsNoConflict(t *testing.T) {
 		}
 	}()
 	o.Repo.Merge(trunk, queue.PR{Number: 9, Head: "0123456789012345678901234567890123456789"}, "")
+}
+
+func (o *origin) write(file, content string) {
+	if err := os.WriteFile(filepath.Join(o.Work, file), []byte(content), 0o644); err != nil {
+		o.t.Fatal(err)
+	}
+}
+
+// crissCross pushes pull request n, whose head has two merge bases with the trunk that conflict
+// with each other in f: f is X at the first base and at the head, Y at the second and Z at the
+// trunk. Both sides change another file too.
+func (o *origin) crissCross(n int, salt string) queue.PR {
+	f := func(line string) {
+		body := "salt " + salt + "\n"
+		for i := 1; i <= 50; i++ {
+			body += cmp.Or(map[int]string{25: line}[i], strconv.Itoa(i)) + "\n"
+		}
+		o.write("f", body)
+	}
+	sh := func(args ...string) { gittest.Sh(o.t, o.Work, args...) }
+	commit := func(message string) {
+		sh("git", "add", ".")
+		sh("git", "commit", "--quiet", "-m", message)
+	}
+	f("25")
+	o.write("t", "t\n")
+	o.write("h", "h\n")
+	commit("base")
+	sh("git", "checkout", "--quiet", "-b", "one")
+	f("X")
+	commit("base one")
+	sh("git", "checkout", "--quiet", "-b", "two", "HEAD~")
+	f("Y")
+	commit("base two")
+	sh("git", "checkout", "--quiet", "-b", "trunk", "one")
+	gittest.Try(o.Work, "git", "merge", "--quiet", "two")
+	f("Z")
+	o.write("t", "t "+salt+"\n")
+	commit("trunk")
+	sh("git", "checkout", "--quiet", "-b", "head", "two")
+	gittest.Try(o.Work, "git", "merge", "--quiet", "one")
+	f("X")
+	o.write("h", "h "+salt+"\n")
+	commit("head")
+	sh("git", "push", "--quiet", "--force", "origin", "trunk:main", fmt.Sprintf("head:refs/pull/%d/head", n))
+	o.Heads[n] = gittest.Sh(o.t, o.Work, "git", "rev-parse", "head")
+	return queue.PR{Number: n, Head: o.Heads[n], Checks: queue.Success}
+}
+
+// blobless is a clone of the origin that fetches each blob only when it is read.
+func (o *origin) blobless() *Repo {
+	r := *o.Repo
+	r.Dir, r.commits, r.made = o.t.TempDir(), nil, nil
+	gittest.Sh(o.t, o.Bare, "git", "config", "uploadpack.allowFilter", "true")
+	gittest.Sh(o.t, r.Dir, "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "file://"+o.Bare, ".")
+	return &r
+}
+
+func TestAMergeInACloneWithoutBlobsIsGitsOwnAnswer(t *testing.T) {
+	o := newOrigin(t)
+	pr := o.crissCross(1, "8")
+	trunk := o.fetch()
+	want, wantOK := o.Repo.Merge(trunk, pr, "")
+	if bases := gittest.Sh(t, o.Clone, "git", "merge-base", "--all", trunk, pr.Head); len(strings.Fields(bases)) != 2 {
+		t.Fatalf("the head has merge bases %q with the trunk, not two", bases)
+	}
+
+	// The fault this guards against: git asks the remote for the blob it wrote itself for the
+	// merge of the two bases, and is refused.
+	bare := o.blobless()
+	if _, _, err := bare.Fetch([]int{1}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := gittest.Try(bare.Dir, "git", "-c", "core.attributesFile=/dev/null", "--attr-source="+trunk, "merge-tree", "--write-tree", "--no-messages", trunk, pr.Head)
+	var exit *exec.ExitError
+	if err == nil || (errors.As(err, &exit) && exit.ExitCode() == 1 && out != "") {
+		t.Skipf("this git merged the shape or found its conflict on the first run: %v %s", err, out)
+	}
+	if !strings.Contains(out, "not our ref") {
+		t.Fatalf("git failed on the shape, and not as refused its own blob: %v %s", err, out)
+	}
+
+	r := o.blobless()
+	if _, _, err := r.Fetch([]int{1}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("a merge git answers when asked again stopped the tick: %v", p)
+		}
+	}()
+	if got, ok := r.Merge(trunk, pr, ""); got != want || ok != wantOK {
+		t.Errorf("in a clone without blobs the merge is %q %v, and %q %v in a whole one", got, ok, want, wantOK)
+	}
+}
+
+// refusing puts a git first on the path that refuses its first n merges, as git does one it
+// cannot attempt, and returns how many merges it was asked for.
+func refusing(t *testing.T, n int) func() int {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	asked := filepath.Join(dir, "asked")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in *" merge-tree "*)
+	echo >>%q
+	[ $(($(wc -l <%q))) -le %d ] && echo "fatal: refused" >&2 && exit 128
+esac
+exec %q "$@"
+`, asked, asked, n, git)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() int {
+		lines, _ := os.ReadFile(asked)
+		return strings.Count(string(lines), "\n")
+	}
+}
+
+func TestAMergeGitRefusesIsAskedForOnceMore(t *testing.T) {
+	o := newOrigin(t)
+	a, b := o.pr(1, "a", "a\n"), o.pr(2, "a", "b\n")
+	trunk := o.fetch()
+	want, _ := o.Repo.Merge(trunk, a, "")
+
+	asked := refusing(t, 0)
+	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
+		t.Errorf("a merge git makes is %q %v, not %q", got, ok, want)
+	}
+	if n := asked(); n != 1 {
+		t.Errorf("git was asked %d times for a merge it made, not once", n)
+	}
+	if _, ok := o.Repo.Merge(want, b, ""); ok {
+		t.Error("a conflict was called a merge")
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("git was asked %d times for a conflict it found, not once", n-1)
+	}
+
+	asked = refusing(t, 1)
+	if got, ok := o.Repo.Merge(trunk, a, ""); !ok || got != want {
+		t.Errorf("a merge git refused and then made is %q %v, not %q", got, ok, want)
+	}
+	if n := asked(); n != 2 {
+		t.Errorf("git was asked for a merge it refused once %d times, not 2", n)
+	}
+
+	asked = refusing(t, 9)
+	defer func() {
+		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "fatal: refused") {
+			t.Errorf("a merge git refused every time ended with %v, not git's refusal", p)
+		}
+		if n := asked(); n != 2 {
+			t.Errorf("git was asked for a merge it always refuses %d times, not 2", n)
+		}
+	}()
+	o.Repo.Merge(trunk, a, "")
 }
 
 func TestAMergeEndsWithWhatItMergesAndMarksCarryNone(t *testing.T) {

@@ -225,12 +225,26 @@ func message(says string, number int, note string) string {
 // Merge is git's merge of the pull request's head onto parent, read with the attributes
 // parent versions and no others. It is false on a conflict.
 func (r *Repo) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
-	tree, err := r.git("-c", "core.attributesFile=/dev/null", "--attr-source="+parent, "merge-tree", "--write-tree", "--no-messages", parent, pr.Head)
 	// Only git's own word for a conflict is one: it exits 1 and still names the tree it
-	// reached. Any other failure is the queue's, and ends the tick before it can cost a
-	// pull request its place.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 && tree != "" {
+	// reached. Any other failure is the queue's: it is asked once more, and failing again it
+	// ends the tick before it can cost a pull request its place.
+	conflict := func(tree string, err error) bool {
+		var exit *exec.ExitError
+		return errors.As(err, &exit) && exit.ExitCode() == 1 && tree != ""
+	}
+	merge := func() (string, error) {
+		return r.git("-c", "core.attributesFile=/dev/null", "--attr-source="+parent, "merge-tree", "--write-tree", "--no-messages", parent, pr.Head)
+	}
+	tree, err := merge()
+	// In a clone that lacks blobs, git has been seen to ask the remote for a blob it wrote
+	// itself, for the merge of a head's two merge bases, and to fail when the remote refused.
+	// Run once more in the same clone it answered, so a failure is asked again before it counts.
+	if first := err; err != nil && !conflict(tree, err) {
+		if tree, err = merge(); err != nil && !conflict(tree, err) && err.Error() != first.Error() {
+			err = fmt.Errorf("%v; and asked again: %w", first, err)
+		}
+	}
+	if conflict(tree, err) {
 		return "", false
 	}
 	return r.must(r.commitTree(r.must(tree, err), []string{parent, pr.Head}, message(r.says(pr), pr.Number, note))), true
