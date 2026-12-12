@@ -67,6 +67,45 @@ func TestTwoFixesLabelledAtOnceLandPastOneSlotOfOne(t *testing.T) {
 	}
 }
 
+// The case holds the planner's part only: a queue that plans as if git could merge every pull
+// request lands the one it cannot, under every configuration the case is played in.
+func TestAPullRequestGitCannotMergeWaitsWhileTheRestLand(t *testing.T) {
+	forgets := mutant{verify: queue.Verify, plan: func(w queue.World, c queue.Config) []queue.Action {
+		w.PRs = slices.Clone(w.PRs)
+		for i := range w.PRs {
+			w.PRs[i].Unmergeable = false
+		}
+		return queue.Plan(w, c)
+	}}
+	played := 0
+	for _, c := range cases() {
+		if c.Name != "a-pull-request-git-cannot-merge-waits-while-the-rest-land" {
+			continue
+		}
+		marked := 0
+		for _, pr := range c.PRs {
+			if pr.Unmergeable {
+				marked = pr.Number
+			}
+		}
+		if marked == 0 {
+			t.Fatal("the case marks no pull request git cannot merge")
+		}
+		for _, cfg := range caseConfigs() {
+			played++
+			for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+				t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+			}
+			if wrong := c.play(forgets, cfg); !slices.ContainsFunc(wrong, func(w string) bool { return strings.Contains(w, fmt.Sprintf("#%d ", marked)) }) {
+				t.Errorf("%d slots of %d, probes %v: a queue that forgets git could not merge #%d got %v", cfg.Slots, cfg.MaxBatch, cfg.Probes, marked, wrong)
+			}
+		}
+	}
+	if played == 0 {
+		t.Error("the case was not played under any configuration")
+	}
+}
+
 func TestOpenCases(t *testing.T) {
 	all := escapes(mutant{plan: queue.Plan, verify: queue.Verify})
 	for _, e := range all {

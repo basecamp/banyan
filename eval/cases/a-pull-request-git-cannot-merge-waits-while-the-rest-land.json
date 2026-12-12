@@ -1,0 +1,14 @@
+{
+  "story": "hey-native-apps, 2026-12-12. Git could not merge one queued pull request: a fault of git's in a clone without blobs, not a conflict. The tick stopped on it every time, and nothing landed for 88 minutes while about thirty ready pull requests waited. Now the queue asks git once more, then passes that one pull request over and plans the rest. The eval runs neither git nor the tick, so this case holds only the planner's part: #4 is the one git cannot merge. It waits, nobody leaves, and the other six land.",
+  "build": 30,
+  "prs": [
+    {"number": 1, "at": 0},
+    {"number": 2, "at": 0},
+    {"number": 3, "at": 0},
+    {"number": 4, "at": 0, "unmergeable": true},
+    {"number": 5, "at": 0},
+    {"number": 6, "at": 0},
+    {"number": 7, "at": 0}
+  ],
+  "ejected": []
+}

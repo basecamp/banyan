@@ -83,12 +83,13 @@ type Shape struct {
 
 // Queued is a pull request a case queues by hand, with its hidden facts.
 type Queued struct {
-	Number   int
-	At       time.Duration
-	Breaks   bool
-	Clash    int
-	Conflict bool
-	First    bool
+	Number      int
+	At          time.Duration
+	Breaks      bool
+	Clash       int
+	Conflict    bool
+	Unmergeable bool
+	First       bool
 }
 
 // Episode turns the trunk red from At. A plain one heals by itself after For, as a clock or
@@ -234,7 +235,7 @@ func (s *Sim) queue() {
 			continue
 		}
 		p := &simPR{arrived: s.now, ready: s.now, back: never, queued: true, breaks: q.Breaks, clash: q.Clash, conflict: q.Conflict}
-		p.Number, p.Head, p.First = q.Number, fmt.Sprintf("head%d", q.Number), q.First
+		p.Number, p.Head, p.First, p.Unmergeable = q.Number, fmt.Sprintf("head%d", q.Number), q.First, q.Unmergeable
 		p.Queued, p.Checks = s.epoch.Add(s.now), queue.Success
 		if s.shape.Stop > 0 {
 			p.arrived, p.ready, p.Queued = q.At, q.At, s.epoch.Add(q.At)
@@ -1007,10 +1008,11 @@ func (s *Sim) unfixed() int {
 	return n
 }
 
-// idle says no pull request or episode remains.
+// idle says no pull request or episode remains. One git cannot merge waits for good, so it
+// does not keep the run going.
 func (s *Sim) idle() bool {
 	for _, p := range s.prs {
-		if p.queued || (p.back < never && !p.gone && !p.landed) {
+		if (p.queued && !p.Unmergeable) || (p.back < never && !p.gone && !p.landed) {
 			return false
 		}
 	}
