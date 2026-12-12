@@ -26,12 +26,13 @@ type Case struct {
 	// runs to its end.
 	Agents int `json:"agents"`
 	PRs    []struct {
-		Number    int  `json:"number"`
-		At        int  `json:"at"`
-		Breaks    bool `json:"breaks"`    // it passes its own checks and fails the whole build
-		Clashes   int  `json:"clashes"`   // it fails the whole build only together with this one
-		Conflicts bool `json:"conflicts"` // it conflicts with the trunk until its author merges the trunk in
-		First     bool `json:"first"`     // it is labelled to go first
+		Number      int  `json:"number"`
+		At          int  `json:"at"`
+		Breaks      bool `json:"breaks"`      // it passes its own checks and fails the whole build
+		Clashes     int  `json:"clashes"`     // it fails the whole build only together with this one
+		Conflicts   bool `json:"conflicts"`   // it conflicts with the trunk until its author merges the trunk in
+		Unmergeable bool `json:"unmergeable"` // git cannot merge it, for a reason that is not a conflict
+		First       bool `json:"first"`       // it is labelled to go first
 	} `json:"prs"`
 	// Builds is what happens to the first builds the queue begins, in the order it begins them.
 	Builds []struct {
@@ -46,7 +47,8 @@ type Case struct {
 		Fixes []int `json:"fixes"` // in place of For: it lasts until one of these lands, and a tree that holds one passes
 	} `json:"red"`
 	// Ejected is the pull requests that must leave as culprits and never reach the trunk.
-	// Every other one must land, and must never be ejected for any cause.
+	// One git cannot merge must wait: it never lands and never leaves. Every other one must
+	// land, and must never be ejected for any cause.
 	Ejected []int `json:"ejected"`
 	// Whole is the most whole builds the queue may begin, 0 for any number.
 	Whole int `json:"whole"`
@@ -89,7 +91,7 @@ func (c Case) shape() Shape {
 	minutes := func(n int) time.Duration { return time.Duration(n) * time.Minute }
 	s := Shape{Name: c.Name, Build: minutes(c.Build), Probe: minutes(c.Build) / 3, Agents: c.Agents}
 	for _, pr := range c.PRs {
-		s.Queue = append(s.Queue, Queued{Number: pr.Number, At: minutes(pr.At), Breaks: pr.Breaks, Clash: pr.Clashes, Conflict: pr.Conflicts, First: pr.First})
+		s.Queue = append(s.Queue, Queued{Number: pr.Number, At: minutes(pr.At), Breaks: pr.Breaks, Clash: pr.Clashes, Conflict: pr.Conflicts, Unmergeable: pr.Unmergeable, First: pr.First})
 		s.Hours = max(s.Hours, minutes(pr.At).Hours())
 	}
 	for _, b := range c.Builds {
@@ -119,6 +121,13 @@ func (c Case) play(m mutant, cfg queue.Config) []string {
 		n, left := pr.Number, s.Left[pr.Number]
 		switch culprit := slices.Contains(c.Ejected, n); {
 		case len(s.Broken) > 0:
+		case pr.Unmergeable && s.prs[n].landed:
+			wrong = append(wrong, fmt.Sprintf("#%d landed, though git could not merge it", n))
+		case pr.Unmergeable && left != "":
+			wrong = append(wrong, fmt.Sprintf("#%d was ejected, as %s, though it waits on git", n, left))
+		case pr.Unmergeable && s.prs[n].Note != "waits: "+queue.UnmergeableWait:
+			wrong = append(wrong, fmt.Sprintf("#%d was left noted %q, where it waits because git could not merge it", n, s.prs[n].Note))
+		case pr.Unmergeable:
 		case culprit && s.holds[s.trunk][n]:
 			wrong = append(wrong, fmt.Sprintf("the trunk holds #%d", n))
 		case culprit && left != "culprit":
