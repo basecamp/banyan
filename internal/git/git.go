@@ -225,13 +225,23 @@ func message(says string, number int, note string) string {
 // Merge is git's merge of the pull request's head onto parent, read with the attributes
 // parent versions and no others. It is false on a conflict.
 func (r *Repo) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
-	tree, err := r.git("-c", "core.attributesFile=/dev/null", "--attr-source="+parent, "merge-tree", "--write-tree", "--no-messages", parent, pr.Head)
-	// Only git's own word for a conflict is one: it exits 1 and still names the tree it
-	// reached. Any other failure is the queue's, and ends the tick before it can cost a
-	// pull request its place.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 && tree != "" {
-		return "", false
+	var tree string
+	var err error
+	// In a clone that lacks blobs, a head with two merge bases can make git ask the remote for
+	// the blob it just wrote for their merge, which the remote refuses. Asked again, git finds
+	// that blob and fetches only what it lacks.
+	for run := 0; run < 3; run++ {
+		tree, err = r.git("-c", "core.attributesFile=/dev/null", "--attr-source="+parent, "merge-tree", "--write-tree", "--no-messages", parent, pr.Head)
+		// Only git's own word for a conflict is one: it exits 1 and still names the tree it
+		// reached. Any other failure is the queue's, and ends the tick before it can cost a
+		// pull request its place.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && tree != "" {
+			return "", false
+		}
+		if err == nil {
+			break
+		}
 	}
 	return r.must(r.commitTree(r.must(tree, err), []string{parent, pr.Head}, message(r.says(pr), pr.Number, note))), true
 }

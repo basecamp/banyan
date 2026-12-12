@@ -1,8 +1,12 @@
 package git
 
 import (
+	"cmp"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -312,6 +316,96 @@ func TestAMergeThatGitCannotAttemptIsNoConflict(t *testing.T) {
 		}
 	}()
 	o.Repo.Merge(trunk, queue.PR{Number: 9, Head: "0123456789012345678901234567890123456789"}, "")
+}
+
+func (o *origin) write(file, content string) {
+	if err := os.WriteFile(filepath.Join(o.Work, file), []byte(content), 0o644); err != nil {
+		o.t.Fatal(err)
+	}
+}
+
+// crissCross pushes pull request n, whose head has two merge bases with the trunk that conflict
+// with each other in f: f is X at the first base and at the head, Y at the second and Z at the
+// trunk. Both sides change another file too.
+func (o *origin) crissCross(n int, salt string) queue.PR {
+	f := func(line string) {
+		body := "salt " + salt + "\n"
+		for i := 1; i <= 50; i++ {
+			body += cmp.Or(map[int]string{25: line}[i], strconv.Itoa(i)) + "\n"
+		}
+		o.write("f", body)
+	}
+	sh := func(args ...string) { gittest.Sh(o.t, o.Work, args...) }
+	commit := func(message string) {
+		sh("git", "add", ".")
+		sh("git", "commit", "--quiet", "-m", message)
+	}
+	f("25")
+	o.write("t", "t\n")
+	o.write("h", "h\n")
+	commit("base")
+	sh("git", "checkout", "--quiet", "-b", "one")
+	f("X")
+	commit("base one")
+	sh("git", "checkout", "--quiet", "-b", "two", "HEAD~")
+	f("Y")
+	commit("base two")
+	sh("git", "checkout", "--quiet", "-b", "trunk", "one")
+	gittest.Try(o.Work, "git", "merge", "--quiet", "two")
+	f("Z")
+	o.write("t", "t "+salt+"\n")
+	commit("trunk")
+	sh("git", "checkout", "--quiet", "-b", "head", "two")
+	gittest.Try(o.Work, "git", "merge", "--quiet", "one")
+	f("X")
+	o.write("h", "h "+salt+"\n")
+	commit("head")
+	sh("git", "push", "--quiet", "--force", "origin", "trunk:main", fmt.Sprintf("head:refs/pull/%d/head", n))
+	o.Heads[n] = gittest.Sh(o.t, o.Work, "git", "rev-parse", "head")
+	return queue.PR{Number: n, Head: o.Heads[n], Checks: queue.Success}
+}
+
+// blobless is a clone of the origin that fetches each blob only when it is read.
+func (o *origin) blobless() *Repo {
+	r := *o.Repo
+	r.Dir, r.commits, r.made = o.t.TempDir(), nil, nil
+	gittest.Sh(o.t, o.Bare, "git", "config", "uploadpack.allowFilter", "true")
+	gittest.Sh(o.t, r.Dir, "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "file://"+o.Bare, ".")
+	return &r
+}
+
+func TestAMergeInACloneWithoutBlobsIsGitsOwnAnswer(t *testing.T) {
+	o := newOrigin(t)
+	pr := o.crissCross(1, "8")
+	trunk := o.fetch()
+	want, wantOK := o.Repo.Merge(trunk, pr, "")
+	if bases := gittest.Sh(t, o.Clone, "git", "merge-base", "--all", trunk, pr.Head); len(strings.Fields(bases)) != 2 {
+		t.Fatalf("the head has merge bases %q with the trunk, not two", bases)
+	}
+
+	// The fault this guards against: git asks the remote for the blob it wrote itself for the
+	// merge of the two bases, and is refused.
+	bare := o.blobless()
+	if _, _, err := bare.Fetch([]int{1}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := gittest.Try(bare.Dir, "git", "-c", "core.attributesFile=/dev/null", "--attr-source="+trunk, "merge-tree", "--write-tree", "--no-messages", trunk, pr.Head)
+	if err == nil || !strings.Contains(out, "not our ref") {
+		t.Skipf("this git merges the shape without asking the remote for its own blob: %v %s", err, out)
+	}
+
+	r := o.blobless()
+	if _, _, err := r.Fetch([]int{1}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("a merge git answers when asked again stopped the tick: %v", p)
+		}
+	}()
+	if got, ok := r.Merge(trunk, pr, ""); got != want || ok != wantOK {
+		t.Errorf("in a clone without blobs the merge is %q %v, and %q %v in a whole one", got, ok, want, wantOK)
+	}
 }
 
 func TestAMergeEndsWithWhatItMergesAndMarksCarryNone(t *testing.T) {
