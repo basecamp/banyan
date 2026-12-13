@@ -318,6 +318,83 @@ func TestReplayFindsARedTrunkNoGreenBuildEndsRunningToTheLastRecord(t *testing.T
 	}
 }
 
+// leftRedTrunkDay is a record of a trunk that fails by itself and that a candidate pushed before
+// its probes leaves: #1 lands as T at 10m, #2's candidate on T, pushed at 15m, is read green at
+// 25m, probes of the bare trunk on T pushed at 20m and 35m are read red at 30m and 45m, and the
+// records run to 300m. Where moves says so, #2 lands as g at 50m and #3 as h at 120m; otherwise
+// the trunk stays T and nothing lands.
+func leftRedTrunkDay(moves bool) []queue.Recording {
+	p := []queue.PR{replayPR(1), replayPR(2), replayPR(3), replayPR(4)}
+	at := func(minutes int) time.Time { return replayStart.Add(time.Duration(minutes) * time.Minute) }
+	first := queue.Build{SHA: "T", Base: "t0", Pushed: at(0), Chain: []queue.Member{{Number: 1, Head: p[0].Head, Merge: "T"}}}
+	probe := func(sha queue.SHA, pushed int) queue.Build {
+		return queue.Build{SHA: sha, Kind: queue.Probe, Base: "T", Round: 1, Of: "red", Pushed: at(pushed)}
+	}
+	left := queue.Build{SHA: "g", Base: "T", Pushed: at(15), Chain: []queue.Member{{Number: 2, Head: p[1].Head, Merge: "g"}}}
+	tick := func(minutes int, trunk queue.SHA, prs []queue.PR, builds ...queue.Build) queue.Recording {
+		r := replayTick(minutes, prs...)
+		r.World.Trunk, r.World.Builds, r.Config = trunk, builds, dials(1, 1, true)
+		return r
+	}
+	green, red := func(b queue.Build) queue.Build { b.Verdict = queue.Success; return b }, func(b queue.Build) queue.Build { b.Verdict = queue.Failure; return b }
+	g, h, between, after := queue.SHA("T"), queue.SHA("T"), p[1:], p[1:]
+	if moves {
+		g, h, between, after = "g", "h", p[2:], p[3:]
+	}
+	recs := []queue.Recording{
+		tick(0, "t0", p),
+		tick(10, "t0", p, green(first)),
+		tick(12, "T", p[1:]),
+		tick(15, "T", p[1:]),
+		tick(20, "T", p[1:]),
+		tick(25, "T", p[1:], green(left)),
+		tick(30, "T", p[1:], red(probe("probe1", 20))),
+		tick(35, "T", p[1:]),
+		tick(45, "T", p[1:], red(probe("probe2", 35))),
+		tick(50, "T", p[1:]),
+		tick(52, g, between),
+		tick(120, g, between),
+		tick(122, h, after),
+		tick(300, h, after),
+	}
+	recs[0].Actions = []queue.Action{{Do: "push", Build: first}}
+	recs[1].Actions = []queue.Action{{Do: "land", SHA: "T", Members: first.Chain}}
+	recs[3].Actions = []queue.Action{{Do: "push", Build: left}}
+	recs[4].Actions = []queue.Action{{Do: "push", Build: probe("probe1", 20)}}
+	recs[7].Actions = []queue.Action{{Do: "push", Build: probe("probe2", 35)}}
+	if moves {
+		recs[9].Actions = []queue.Action{{Do: "land", SHA: "g", Members: left.Chain}}
+		recs[11].Actions = []queue.Action{{Do: "land", SHA: "h", Members: []queue.Member{{Number: 3, Head: p[2].Head, Merge: "h"}}}}
+	}
+	return recs
+}
+
+func TestReplayEndsARedTrunkNoFixEndsWhereTheTrunkLeavesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		moves   bool
+		until   time.Duration
+		minutes float64
+	}{
+		{"the trunk leaves it", true, 50 * time.Minute, 35},
+		{"the trunk stays on it to the last record", false, 300 * time.Minute, 285},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := leftRedTrunkDay(tc.moves)
+			if found, want := foundSpans(recs), []foundSpan{{15 * time.Minute, tc.until, nil}}; !reflect.DeepEqual(found, want) {
+				t.Fatalf("spans %v, want %v", found, want)
+			}
+			if _, theirs := redTrunks(recs); !reflect.DeepEqual(theirs, map[queue.SHA]bool{"probe1": false, "probe2": false}) {
+				t.Fatalf("the red trunk's builds %v", theirs)
+			}
+			was, w, _ := replayWindow(t, recs, 300)
+			if _, sim := w.simulate(Shape{}, was); sim.UnplayedRedTrunkSpans != 1 || sim.UnplayedRedTrunkMinutes != tc.minutes || sim.RedTrunkSpans != 0 {
+				t.Fatalf("unplayed red trunk spans %d over %v min, want 1 over %v; played %d", sim.UnplayedRedTrunkSpans, sim.UnplayedRedTrunkMinutes, tc.minutes, sim.RedTrunkSpans)
+			}
+		})
+	}
+}
+
 // The simulated half of redTrunkDay's row with its second probe read green, by the replay before
 // it played a red trunk.
 const clearedRedTrunkSimulated = `{"over_live":{"landed":1,"wait_p50":-0.42857142857142855,"wait_p90":-0.14285714285714285,"builds_per_landing":-0.3333333333333333},"simulated":{"landed":4,"wait_p50":2,"wait_p90":3,"builds_per_landing":1,"unblamed_red_candidates":0,"candidates_without_a_culprit":2,"culprits_unattributed":0,"unejected_guilty_heads":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":4,"settings_in_window":1,"acts":{"checks":4,"conflict":0,"ejected":0,"head":4,"hold":4,"label":4,"settings":1,"unlabel":0,"wait":4},"unattributed_holds":0,"wait_p50_minutes":40,"wait_p90_minutes":60,"whole_builds":4,"probes":0,"red_builds":0,"queue_added_p50_minutes":20,"queue_added_p90_minutes":50,"queue_added_over_30":1.18,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0}}`
