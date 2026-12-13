@@ -68,7 +68,7 @@ type red struct {
 	lo, hi  int
 	last    int // the newest round
 	read    int // the newest round read, with every round before it
-	over    int // the round at which the rounds last started over
+	over    int // the round at which the rounds last started over, or probes passed on the red tree
 	pushed  time.Time
 	running bool // a round's build has no verdict yet
 	tip     bool // the tip failed in the last round that passed nothing
@@ -349,6 +349,9 @@ func (p *plan) weigh(r *red) {
 		switch {
 		case g >= k:
 			r.flake, r.cleared, r.tip = probe && !r.whole, !probe, false
+			if r.flake {
+				r.over = n
+			}
 			continue
 		case g >= 0:
 			r.tip, r.lo = false, max(r.lo, g)
@@ -373,8 +376,8 @@ func (p *plan) weigh(r *red) {
 // every build of the round before, so each began after the last, and a trunk or a CI that
 // was broken for a while and failed both would have failed the pass between them. A test
 // that is not whole counts only if it ends at the newest round, where it can still go on.
-// No test reaches back past the round at which the rounds started over, nor across a round
-// number that was skipped.
+// No test reaches back past the round at which the rounds started over, or at which probes
+// passed on the red tree, nor across a round number that was skipped.
 // With hope, a build still running counts as the verdict the test wants of it.
 func (r *red) test(s int, hope bool) (t []Build) {
 	for n := r.over + 1; n <= r.last && len(t) < 3; n++ {
@@ -535,12 +538,13 @@ func (p *plan) rounds() {
 	for _, r := range p.reds {
 		k, whole, low := len(r.chain), r.whole || r.sha == "", max(r.lo, 0)
 		span := r.hi - low
-		// A span of one, and a span that one round of whole builds reaches all of, is put
-		// to the test at once: each round is the next build of every suspect's test, pushed
-		// as soon as CI has begun the round before, whatever that round will say. A test is
+		// A span no wider than the slots, or than two, is put to the test at once, in probes
+		// or whole builds: each round is the next build of every suspect's test, pushed as
+		// soon as CI has begun the round before, whatever that round will say. A test is
 		// three rounds, so no more than three are begun past the last round read: until
-		// that one has reported whole, what its half says restarts no test.
-		test := span == 1 || (whole && span <= max(p.c.Slots, 2))
+		// that one has reported whole, what its half says restarts no test. A wider span is
+		// narrowed first, a round at a time.
+		test := span <= max(p.c.Slots, 2)
 		begun := !slices.ContainsFunc(r.rounds[r.last], func(b Build) bool { return !b.begun() })
 		var points []int
 		switch {

@@ -839,3 +839,406 @@ func TestAPullRequestGitCouldNotMergeWaitsAndTheRestArePlannedWithoutIt(t *testi
 		}
 	}
 }
+
+// redOf is a queue whose candidate of #1 to #k failed, and nothing else.
+func redOf(k int) World {
+	now := time.Unix(0, 0)
+	var chain []Member
+	for n := 1; n <= k; n++ {
+		chain = append(chain, member(n, fmt.Sprintf("m%d", n)))
+	}
+	numbers := make([]int, k)
+	for i := range numbers {
+		numbers[i] = i + 1
+	}
+	red := Build{SHA: chain[k-1].Merge, Base: "trunk", Chain: chain, Verdict: Failure, Failed: []string{"unit"}, Pushed: now, Started: now}
+	return World{Now: now, Trunk: "trunk", Repo: commits{}, PRs: queuedAt(now, numbers...), Builds: []Build{red}}
+}
+
+// tick plans w and carries out the plan, but for ejections and notes: a pushed build is begun
+// at once when begin says so, a deleted one goes, and a landing moves the trunk. A minute passes.
+func tick(w *World, c Config, begin bool) []Action {
+	acts := Plan(*w, c)
+	for _, a := range acts {
+		switch a.Do {
+		case "push":
+			if begin {
+				a.Build.Started = w.Now
+			}
+			w.Builds = append(w.Builds, a.Build)
+		case "delete":
+			w.Builds = slices.DeleteFunc(w.Builds, func(b Build) bool { return b.SHA == a.SHA })
+		case "land":
+			w.Trunk = a.SHA
+			w.PRs = slices.DeleteFunc(w.PRs, func(pr PR) bool {
+				return slices.ContainsFunc(a.Members, func(m Member) bool { return m.Number == pr.Number })
+			})
+		}
+	}
+	w.Now = w.Now.Add(time.Minute)
+	return acts
+}
+
+// round is the prefixes a plan pushed for a round of the red candidate's, highest first, as
+// "n: j k".
+func round(acts []Action) string {
+	var s []string
+	for _, a := range acts {
+		if a.Do == "push" && a.Build.Round > 0 {
+			s = append(s, fmt.Sprintf("%d: %d", a.Build.Round, len(a.Build.Chain)))
+		}
+	}
+	return strings.Join(s, ", ")
+}
+
+// begin has CI begin every build of round n, and report sets what each of them says.
+func begin(w *World, n int) {
+	for i := range w.Builds {
+		if w.Builds[i].Round == n {
+			w.Builds[i].Started = w.Now
+		}
+	}
+}
+
+func report(w *World, n int, verdict func(j int) Verdict) {
+	for i := range w.Builds {
+		if b := &w.Builds[i]; b.Round == n {
+			b.Started, b.Verdict = w.Now, verdict(len(b.Chain))
+		}
+	}
+}
+
+// roundsOf says the builds are of these rounds, in order.
+func roundsOf(shas []SHA, rounds ...int) bool {
+	if len(shas) != len(rounds) {
+		return false
+	}
+	for i, n := range rounds {
+		if !strings.Contains(shas[i], fmt.Sprintf(`Banyan-Round: %d\n`, n)) {
+			return false
+		}
+	}
+	return true
+}
+
+// breaks is the verdict of each prefix where pull request b is the one that breaks the build.
+func breaks(b int) func(j int) Verdict {
+	return func(j int) Verdict {
+		if j >= b {
+			return Failure
+		}
+		return Success
+	}
+}
+
+// pushesRounds plays the first three rounds of a red candidate with its pull requests all
+// suspects, each tick but the last with CI yet to begin what the last one pushed, and says
+// what each round asked for.
+func pushesRounds(t *testing.T, w *World, c Config) []string {
+	t.Helper()
+	var asked []string
+	for n := 1; n <= 3; n++ {
+		acts := tick(w, c, false)
+		asked = append(asked, round(acts))
+		if again := round(tick(w, c, false)); again != "" {
+			t.Errorf("pushed %s while CI had not begun round %d", again, n)
+		}
+		begin(w, n)
+	}
+	if more := round(tick(w, c, true)); more != "" {
+		t.Errorf("pushed %s, a fourth round with none read", more)
+	}
+	return asked
+}
+
+// With probes, #1 and #2 failed together. Each round is the next build of both suspects' tests,
+// pushed once CI has begun the one before, before any has reported: both, then #1 alone and the
+// trunk, then both again. Whichever of the two breaks the build leaves once its three builds
+// have reported, and not before, and the other stays.
+func TestWithProbesARedOfTwoIsPutToTheTestAtOnce(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	for breaker := 1; breaker <= 2; breaker++ {
+		w := redOf(2)
+		asked := pushesRounds(t, &w, c)
+		if want := []string{"1: 2, 1: 1", "2: 1, 2: 0", "3: 2, 3: 1"}; !slices.Equal(asked, want) {
+			t.Fatalf("#%d breaks it: pushed rounds %q, want %q", breaker, asked, want)
+		}
+		for n := 1; n <= 3; n++ {
+			report(&w, n, breaks(breaker))
+			acts := tick(&w, c, true)
+			numbers, evidence := ejections(acts)
+			if n < 3 && len(numbers) > 0 {
+				t.Errorf("#%d breaks it: ejected %v once round %d reported, before its test was whole", breaker, numbers, n)
+			}
+			if n == 3 && (fmt.Sprint(numbers) != fmt.Sprint([]int{breaker}) || !roundsOf(evidence[0], 2, 1, 3)) {
+				t.Errorf("#%d breaks it: ejected %v on %v once its three builds reported", breaker, numbers, evidence)
+			}
+		}
+	}
+}
+
+// With probes, #1, #2 and #3 failed together, three slots. The first round probes all three,
+// the second each one below, the trunk with them, and the third all three again. The one that
+// breaks the build leaves, wherever it stands, and only it.
+func TestWithProbesARedOfThreeIsPutToTheTestAtOnce(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 3, Probes: true, Recheck: 10 * time.Minute}
+	for breaker := 1; breaker <= 3; breaker++ {
+		w := redOf(3)
+		asked := pushesRounds(t, &w, c)
+		if want := []string{"1: 3, 1: 2, 1: 1", "2: 2, 2: 1, 2: 0", "3: 3, 3: 2, 3: 1"}; !slices.Equal(asked, want) {
+			t.Fatalf("#%d breaks it: pushed rounds %q, want %q", breaker, asked, want)
+		}
+		var ejected []int
+		for n := 1; n <= 3; n++ {
+			report(&w, n, breaks(breaker))
+			numbers, _ := ejections(tick(&w, c, true))
+			ejected = append(ejected, numbers...)
+		}
+		if fmt.Sprint(ejected) != fmt.Sprint([]int{breaker}) {
+			t.Errorf("#%d breaks it: ejected %v", breaker, ejected)
+		}
+	}
+}
+
+// With probes, #1 and #3 each break the build, and failed together with #2. The first round
+// puts all three to the test, and #1 leaves on its test alone. #2 and #3 are built again
+// without it and fail on #3, whose own red finds it: #2 lands and #3 leaves.
+func TestWithProbesASecondBreakerInTheSpanLeavesOnItsOwnRed(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 3, Probes: true, Recheck: 10 * time.Minute}
+	w := redOf(3)
+	verdict := func(b Build) Verdict {
+		if slices.ContainsFunc(b.Chain, func(m Member) bool { return m.Number != 2 }) {
+			return Failure
+		}
+		return Success
+	}
+	var ejected []int
+	var asked []string
+	for range 40 {
+		for i := range w.Builds {
+			if b := &w.Builds[i]; b.Verdict == Pending {
+				b.Verdict = verdict(*b)
+			}
+		}
+		acts := tick(&w, c, true)
+		if r := round(acts); r != "" {
+			asked = append(asked, r)
+		}
+		numbers, _ := ejections(acts)
+		ejected = append(ejected, numbers...)
+		w.PRs = slices.DeleteFunc(w.PRs, func(pr PR) bool { return slices.Contains(numbers, pr.Number) })
+		if len(w.PRs) == 0 {
+			break
+		}
+	}
+	if fmt.Sprint(ejected) != "[1 3]" {
+		t.Errorf("ejected %v, where #1 and then #3 leave", ejected)
+	}
+	if len(asked) == 0 || asked[0] != "1: 3, 1: 2, 1: 1" {
+		t.Errorf("pushed rounds %q, where the first puts all three to the test", asked)
+	}
+	if len(w.PRs) > 0 {
+		t.Errorf("%+v still queued, where #2 lands", w.PRs)
+	}
+}
+
+// With probes, #1 breaks the build of #1 and #2, and the second round loses its build of the
+// trunk, the pass #1's test wanted. Nobody leaves on the rounds that are left. The trunk is built
+// again in a fourth round, pushed while the third runs, #1 in a fifth once the third has
+// reported, and #1 leaves on the third, fourth and fifth.
+func TestWithProbesARoundThatLostTheTrunksBuildBuildsItAgain(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	w := redOf(2)
+	pushesRounds(t, &w, c)
+	lost := func(j int) Verdict { return map[bool]Verdict{true: Error, false: Failure}[j == 0] }
+	var asked []string
+	for n, verdict := range []func(j int) Verdict{breaks(1), lost, breaks(1), breaks(1), breaks(1)} {
+		report(&w, n+1, verdict)
+		acts := tick(&w, c, true)
+		asked = append(asked, round(acts))
+		numbers, evidence := ejections(acts)
+		if n < 4 && len(numbers) > 0 {
+			t.Errorf("ejected %v on %v once round %d reported", numbers, evidence, n+1)
+		}
+		if n == 4 && (fmt.Sprint(numbers) != "[1]" || !roundsOf(evidence[0], 4, 3, 5)) {
+			t.Errorf("ejected %v on %v once round 5 reported, where #1 leaves on rounds 3, 4 and 5", numbers, evidence)
+		}
+	}
+	if want := []string{"", "4: 0", "5: 1", "", ""}; !slices.Equal(asked, want) {
+		t.Errorf("pushed rounds %q, want %q", asked, want)
+	}
+}
+
+// With probes, #1 and #2 failed together, and #2's label comes off while their rounds build.
+// Nobody leaves: the rounds go, and #1 is built again alone.
+func TestWithProbesAPullRequestLeavingMidTestEndsTheRounds(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	w := redOf(2)
+	pushesRounds(t, &w, c)
+	report(&w, 1, breaks(2))
+	w.PRs = w.PRs[:1]
+	acts := tick(&w, c, true)
+	if numbers, _ := ejections(acts); len(numbers) > 0 {
+		t.Errorf("ejected %v, where #2 left by itself", numbers)
+	}
+	if slices.ContainsFunc(w.Builds, func(b Build) bool { return b.Round > 0 }) {
+		t.Errorf("the rounds stand after #2 left: %+v", w.Builds)
+	}
+	if !slices.ContainsFunc(acts, func(a Action) bool { return a.Do == "push" && a.Build.Kind == Candidate && len(a.Build.Chain) == 1 }) {
+		t.Errorf("planned %+v, where #1 is built again alone", acts)
+	}
+}
+
+// With probes, #1 and #2 failed together, and a round's probe of both passes: the red was a
+// flake. Where that is the first round, the second and third are already building, and nothing
+// more is pushed while they run. Once they report, one whole build of the red tree decides, and
+// nobody leaves on the rounds before it, though #1 alone failed, the trunk passed and #1 alone
+// failed again. It passes, and the red candidate is let go.
+func TestWithProbesARedThatWasAFlakeIsDecidedByAWholeBuild(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	onlyBoth := func(j int) Verdict { return map[bool]Verdict{true: Success, false: Failure}[j == 2] }
+	for name, rounds := range map[string][3]func(j int) Verdict{
+		"all pass after":                 {breaks(3), breaks(3), breaks(3)},
+		"#1 fails after":                 {onlyBoth, breaks(1), breaks(1)},
+		"both pass where #1's test ends": {breaks(1), breaks(1), onlyBoth},
+	} {
+		w := redOf(2)
+		pushesRounds(t, &w, c)
+		report(&w, 1, rounds[0])
+		if acts := tick(&w, c, true); round(acts) != "" {
+			t.Errorf("%s: pushed %s while the second and third rounds run", name, round(acts))
+		}
+		var acts []Action
+		for n := 2; n <= 3; n++ {
+			report(&w, n, rounds[n-1])
+			acts = tick(&w, c, true)
+			if numbers, evidence := ejections(acts); len(numbers) > 0 {
+				t.Errorf("%s: ejected %v on %v, where probes passed on the red tree", name, numbers, evidence)
+			}
+		}
+		var whole []string
+		for _, a := range acts {
+			if a.Do == "push" {
+				whole = append(whole, fmt.Sprintf("kind %d, round %d of %d", a.Build.Kind, a.Build.Round, len(a.Build.Chain)))
+			}
+		}
+		if want := fmt.Sprintf("[kind %d, round 4 of 2]", Check); fmt.Sprint(whole) != want {
+			t.Errorf("%s: pushed %v, want %s: one whole build of the red tree", name, whole, want)
+			continue
+		}
+		report(&w, 4, breaks(3))
+		acts = tick(&w, c, true)
+		if numbers, _ := ejections(acts); len(numbers) > 0 {
+			t.Errorf("%s: ejected %v once the red tree passed whole", name, numbers)
+		}
+		if slices.ContainsFunc(w.Builds, func(b Build) bool { return b.Round > 0 }) {
+			t.Errorf("%s: the rounds of a red tree that passed whole are still standing: %+v", name, w.Builds)
+		}
+	}
+}
+
+// With probes, #1 and #2 failed together, and the first round's probe of both passes while #1
+// alone fails. Rounds still building when that is read can start the rounds over before any
+// whole build: #1 alone passes and then fails again, or the trunk itself fails. Nobody leaves on
+// the rounds before, and the rounds begin again: both suspects' tests at once, or, on a red
+// trunk, the trunk and the red tree once the recheck is due.
+func TestWithProbesRoundsThatOutrunAFlakeStartOver(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	onlyBoth := func(j int) Verdict { return map[bool]Verdict{true: Success, false: Failure}[j == 2] }
+	for name, tc := range map[string]struct {
+		second  func(j int) Verdict
+		recheck bool
+		next    string
+	}{
+		"#1 passes, then fails": {breaks(3), false, "4: 2, 4: 1"},
+		"the trunk fails":       {breaks(0), true, "4: 0, 4: 2"},
+	} {
+		w := redOf(2)
+		pushesRounds(t, &w, c)
+		var ejected []int
+		var last []Action
+		for n, verdict := range []func(j int) Verdict{onlyBoth, tc.second, breaks(1)} {
+			report(&w, n+1, verdict)
+			last = tick(&w, c, true)
+			numbers, _ := ejections(last)
+			ejected = append(ejected, numbers...)
+		}
+		if tc.recheck {
+			if asked := round(last); asked != "" {
+				t.Errorf("%s: pushed %q before the recheck", name, asked)
+			}
+			w.Now = w.Now.Add(c.Recheck)
+			last = tick(&w, c, true)
+		}
+		if len(ejected) > 0 {
+			t.Errorf("%s: ejected %v", name, ejected)
+		}
+		if asked := round(last); asked != tc.next {
+			t.Errorf("%s: pushed %q, want %q", name, asked, tc.next)
+		}
+	}
+}
+
+// With probes, #1 and #2 failed together, and the trunk itself fails: the second round's build
+// of it, its first, fails. Nobody leaves, whether the first round reported before the trunk's
+// build or not, and once the third round reports too. The trunk is held, and after the recheck
+// the rounds ask the trunk and the red tree again.
+func TestWithProbesATrunkFoundRedInTheSecondRoundBlamesNobody(t *testing.T) {
+	c := Config{Slots: 3, MaxBatch: 2, Probes: true, Recheck: 10 * time.Minute}
+	red := breaks(0)
+	for _, trunkFirst := range []bool{false, true} {
+		w := redOf(2)
+		pushesRounds(t, &w, c)
+		var ejected []int
+		if trunkFirst {
+			report(&w, 2, red)
+		} else {
+			report(&w, 1, red)
+			for i := range w.Builds {
+				if b := &w.Builds[i]; b.Round == 2 && len(b.Chain) > 0 {
+					b.Verdict = Failure
+				}
+			}
+			numbers, _ := ejections(tick(&w, c, true))
+			ejected = append(ejected, numbers...)
+		}
+		for n := 1; n <= 3; n++ {
+			report(&w, n, red)
+			numbers, _ := ejections(tick(&w, c, true))
+			ejected = append(ejected, numbers...)
+		}
+		if len(ejected) > 0 {
+			t.Errorf("trunk first %v: ejected %v, where the trunk itself fails", trunkFirst, ejected)
+		}
+		var notes []string
+		for _, a := range tick(&w, c, true) {
+			if a.Do == "push" {
+				t.Errorf("trunk first %v: pushed %+v before the recheck", trunkFirst, a.Build)
+			}
+			if a.Do == "note" {
+				notes = append(notes, a.Text)
+			}
+		}
+		if !slices.ContainsFunc(notes, func(s string) bool { return strings.Contains(s, redTrunk) }) {
+			t.Errorf("trunk first %v: notes %q, where both wait on the red trunk", trunkFirst, notes)
+		}
+		w.Now = w.Now.Add(c.Recheck)
+		if asked := round(tick(&w, c, true)); asked != "4: 0, 4: 2" {
+			t.Errorf("trunk first %v: after the recheck pushed %q, want the trunk and the red tree", trunkFirst, asked)
+		}
+	}
+}
+
+// With probes and two slots, #1, #2 and #3 failed together: three suspects are more than two
+// slots put to the test at once, so the first round narrows them, and the next waits for it to
+// report.
+func TestWithProbesASpanWiderThanTheSlotsIsNarrowedFirst(t *testing.T) {
+	c := Config{Slots: 2, MaxBatch: 3, Probes: true, Recheck: 10 * time.Minute}
+	w := redOf(3)
+	if asked := round(tick(&w, c, true)); asked != "1: 1, 1: 2, 1: 0" {
+		t.Errorf("pushed %q, want the interior prefixes and the trunk", asked)
+	}
+	if asked := round(tick(&w, c, true)); asked != "" {
+		t.Errorf("pushed %q while the narrowing round runs", asked)
+	}
+}
