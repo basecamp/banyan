@@ -435,6 +435,11 @@ func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKe
 			s.Start = started.Sub(from)
 		case b.Verdict == queue.Pending:
 			s.Start = s.Answered
+		default:
+			first := slices.IndexFunc(recs, func(n queue.Recording) bool {
+				return slices.ContainsFunc(n.World.Builds, func(l queue.Build) bool { return l.SHA == b.SHA && l.Verdict != queue.Pending })
+			})
+			s.Start = recs[first].World.Now.Sub(from)
 		}
 		s.Guilty = slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return broken[headKey{m.Number, m.Head}] })
 		o.Builds = append(o.Builds, s)

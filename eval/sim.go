@@ -145,9 +145,10 @@ func (s *Sim) nextStep() time.Duration {
 }
 
 // Standing is a build standing in an opening record as the record read it, with when CI began
-// it, never where no record says, and its answer and when the records first read it. A build
-// the records never read answered has a Pending answer, and Answered is the last time they read
-// it pending. Guilty says it holds a head that breaks the build.
+// it, or where no record says, when the records first read it answered, and its answer and
+// when the records first read it. A build the records never read answered has a Pending
+// answer, and Answered is the last time they read it pending. Guilty says it holds a head that
+// breaks the build.
 type Standing struct {
 	queue.Build
 	Start, Answered time.Duration
@@ -210,6 +211,7 @@ type simBuild struct {
 	errored    bool
 	guilty     bool          // its tree, at the heads it was pushed with, fails for a pull request's own reason
 	answer     queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
+	unstarted  bool          // standing answered with no start recorded: its start orders it as evidence only
 }
 
 // Sim is one simulated world: the repository, its CI and the hidden facts that decide
@@ -480,7 +482,7 @@ func (s *Sim) stand(b Standing) {
 	if b.Kind != queue.Candidate {
 		s.made(b.SHA, parent, "", 0)
 	}
-	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer}
+	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer, unstarted: b.Verdict != queue.Pending && b.Started.IsZero()}
 	if b.Answer == queue.Pending {
 		sb.end = max(b.Pushed.Sub(s.epoch)+s.takes(b.Build, b.Guilty), b.Answered+time.Second)
 		sb.start = min(sb.start, sb.end)
@@ -847,7 +849,7 @@ func (s *Sim) World() queue.World {
 			sb.Landed = w.Now
 		}
 		b := s.read(sb.Build)
-		if sb.end != never && sb.start <= s.now && !s.shape.Silent {
+		if sb.end != never && sb.start <= s.now && !s.shape.Silent && !sb.unstarted {
 			b.Started = s.epoch.Add(sb.start)
 		}
 		w.Builds = append(w.Builds, b)

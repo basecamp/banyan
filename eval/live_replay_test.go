@@ -2136,3 +2136,13 @@ func TestReplayLandsNothingTheRecordReadsConflictingWithTheTrunkAfterTheOpeningT
 		t.Errorf("#2 landed at %v, built after the record read it conflicting with the trunk", p.at)
 	}
 }
+
+func TestReplayOrdersAStandingRedWithNoRecordedStartByWhenItWasFirstReadRed(t *testing.T) {
+	shape := threeQueued(3)
+	shape.Silent = true
+	recs := plannedDay(shape, dials(1, 3, false), 90, movesHead(3, "fix3", 60*time.Minute))
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(32*time.Minute), replayStart.Add(90*time.Minute))
+	if s := runReplay(w); len(s.Broken) > 0 || s.Ejected["culprit"] != 1 {
+		t.Fatalf("broken %v, ejected %v, want #3 ejected on a fair test", s.Broken, s.Ejected)
+	}
+}
