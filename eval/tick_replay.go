@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/basecamp/banyan/internal/queue"
@@ -14,15 +15,17 @@ type headKey struct {
 	head   queue.SHA
 }
 
-// leadIn is how long before its window a replay opens: a few build times, long enough to
-// outlast the builds running at the window's start and let the replay's queue settle by then.
-const leadIn = 4 * time.Hour
+// evidenceReach is how long before its window the records still say how git and CI answer: a
+// guilty head's failed whole builds give it failing times, and a head held behind another gives
+// the pair git is asked whether they clash.
+const evidenceReach = 4 * time.Hour
 
-// recorded opens the replay leadIn before from, at the last snapshot at or before then, or at the
-// first one read where none is, preserving its pull requests and their live ready clocks. Acts
-// are dated from from, the lead-in's before zero, so the queue the window opens on is the one
-// the replay built, builds in flight included. Where no record is before from, the replay opens
-// at zero.
+// recorded opens the replay at the last snapshot at or before from, the first of its tick's
+// passes where several are read at that time, on that snapshot's world:
+// its trunk, its pull requests as recorded with their live ready clocks, and every build standing
+// in it, each answered as the records later read it. Acts are dated from from, so the opening
+// snapshot's are at or just before zero. Where no record is at or before from, the replay opens
+// at the first one read, at zero, on no builds.
 func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Time, candidates map[queue.SHA]queue.Build, from, to time.Time, clone string) error {
 	start := from
 	w.stop = to.Sub(start)
@@ -77,16 +80,16 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	for k := range left {
 		broken[k] = true
 	}
-	firstIndex, windowIndex := 0, 0
+	windowIndex := 0
 	for i, r := range recs {
 		if r.World.Now.After(start) {
 			break
 		}
-		if windowIndex = i; !r.World.Now.After(start.Add(-leadIn)) {
-			firstIndex = i
+		if !r.World.Now.Equal(recs[windowIndex].World.Now) {
+			windowIndex = i
 		}
 	}
-	opens := min(max(recs[firstIndex].World.Now.Sub(start), -leadIn), 0)
+	opens := min(recs[windowIndex].World.Now.Sub(start), 0)
 	w.episodes, w.unplayed, w.unplayedFor = nil, 0, 0
 	for _, span := range spans {
 		at, until := max(span.from.Sub(start), opens), span.until.Sub(start)
@@ -100,7 +103,7 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	}
 	w.times, w.failing = nil, map[queue.SHA][]time.Duration{}
 	for _, b := range w.failedBefore {
-		if b.answered.Before(recs[firstIndex].World.Now) {
+		if b.answered.Before(start.Add(-evidenceReach)) {
 			continue
 		}
 		for _, m := range builds[b.sha].Chain {
@@ -144,10 +147,16 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	answered := map[queue.SHA]bool{}
 	if clone != "" {
 		beside := map[queue.SHA]map[queue.SHA]bool{}
-		inWindow := recs[firstIndex:]
-		for i, r := range inWindow {
+		reached := 0
+		for i, r := range recs[:windowIndex] {
+			if !r.World.Now.After(start.Add(-evidenceReach)) {
+				reached = i
+			}
+		}
+		reachedRecs := recs[reached:]
+		for i, r := range reachedRecs {
 			if r.World.Now.Sub(start) >= w.stop {
-				inWindow = inWindow[:i]
+				reachedRecs = reachedRecs[:i]
 				break
 			}
 			for _, p := range r.World.PRs {
@@ -156,7 +165,7 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 				}
 			}
 		}
-		for _, r := range inWindow {
+		for _, r := range reachedRecs {
 			for _, p := range r.World.PRs {
 				if others := beside[p.Head]; others != nil {
 					for _, o := range r.World.PRs {
@@ -173,8 +182,8 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		}
 		pairs := pairsIn(clashing)
 		w.clashing, w.clashingPairs, answered = clashing, &pairs, ok
-		for _, p := range recs[firstIndex].World.PRs {
-			if heldBehind(recs[firstIndex], p) {
+		for _, p := range recs[windowIndex].World.PRs {
+			if heldBehind(recs[windowIndex], p) {
 				delete(answered, p.Head)
 			}
 		}
@@ -186,7 +195,7 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	holding := map[int]queue.SHA{}
 	var cfg queue.Config
 	for i, r := range recs {
-		at := max(r.World.Now.Sub(start), -leadIn)
+		at := r.World.Now.Sub(start)
 		add := func(n int, a Act) { a.At, a.Number = at, n; w.acts = append(w.acts, a) }
 		present := map[int]queue.PR{}
 		for _, p := range r.World.PRs {
@@ -218,18 +227,18 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 				removed[recordedHead{p.Number, p.Head, p.Queued}] = true
 			}
 		}
-		if i < firstIndex {
+		if i < windowIndex {
 			previous = present
 			continue
 		}
 		if at >= w.stop {
 			break
 		}
-		if i == firstIndex {
+		if i == windowIndex {
 			previous = map[int]queue.PR{}
 			w.cfg = r.Config
 		}
-		if i == firstIndex || cfg != r.Config {
+		if i == windowIndex || cfg != r.Config {
 			c := r.Config
 			add(0, Act{Do: "settings", Config: &c})
 			cfg = c
@@ -304,6 +313,13 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 			}
 		}
 		previous = present
+		if i == windowIndex && !r.World.Now.After(start) {
+			w.seeding = len(w.acts)
+		}
+	}
+	w.world = nil
+	if !recs[windowIndex].World.Now.After(start) {
+		w.world = openingOn(recs, windowIndex, start, broken)
 	}
 	for k := range left {
 		if slices.ContainsFunc(w.acts, func(a Act) bool { return a.Do == "head" && a.Number == k.number && a.Head == k.head }) {
@@ -366,6 +382,61 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		}
 	}
 	return nil
+}
+
+// openingOn is the world of the record at that index, which the replay opens on. A build
+// standing in it is answered as the records after it first read it answered, at that record's
+// time. One they never read answered keeps the time of the last that read it pending as the
+// earliest it can answer, and the replay draws its time and verdict as it would any build's.
+// It begins when a record reads it begun, or else when it is answered.
+func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKey]bool) *Opening {
+	r := recs[at]
+	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: r.Commits, Actions: r.Actions}
+	for i, prior := range recs[:at+1] {
+		for _, b := range prior.World.Builds {
+			o.Seen = append(o.Seen, b.SHA)
+		}
+		for _, a := range prior.Actions {
+			if a.Do == "push" && i < at {
+				o.Seen = append(o.Seen, a.Build.SHA)
+			}
+		}
+	}
+	for k, a := range r.Commits {
+		if sha, ok := strings.CutPrefix(k, "seen "); ok && a.Seen {
+			o.Seen = append(o.Seen, sha)
+		}
+	}
+	for _, b := range r.World.Builds {
+		s := Standing{Build: b, Start: never, Answer: b.Verdict, Answered: o.At}
+		started := b.Started
+		for _, later := range recs[at+1:] {
+			if b.Verdict != queue.Pending {
+				break
+			}
+			i := slices.IndexFunc(later.World.Builds, func(l queue.Build) bool { return l.SHA == b.SHA })
+			if i < 0 {
+				continue
+			}
+			l := later.World.Builds[i]
+			if started.IsZero() {
+				started = l.Started
+			}
+			if s.Answered = later.World.Now.Sub(from); l.Verdict != queue.Pending {
+				s.Answer = l.Verdict
+				break
+			}
+		}
+		switch {
+		case !started.IsZero():
+			s.Start = started.Sub(from)
+		case b.Verdict == queue.Pending:
+			s.Start = s.Answered
+		}
+		s.Guilty = slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return broken[headKey{m.Number, m.Head}] })
+		o.Builds = append(o.Builds, s)
+	}
+	return o
 }
 
 // brokeAndLeft is each head, beside those ejected as the cause, that the records hold to have

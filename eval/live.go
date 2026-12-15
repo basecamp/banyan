@@ -471,7 +471,9 @@ type window struct {
 	timed                                           []timedBuild                  // a bounded window's whole builds whose time the record holds, with lower bounds for candidates still building when the queue dropped them with every member landed
 	failedBefore                                    []timedBuild                  // the same of the failed ones answered before it
 	times                                           []time.Duration               // the same, each as long as it took, less those a guilty head failed
-	failing                                         map[queue.SHA][]time.Duration // each guilty head's failed builds among both, answered from the replay's opening record on, each as long as it took
+	failing                                         map[queue.SHA][]time.Duration // each guilty head's failed builds among both, answered within evidenceReach before the window or in it, each as long as it took
+	seeding                                         int                           // how many of acts the opening record gives, which the window's own come after
+	world                                           *Opening                      // the recorded world the replay opens on, nil where no record is at or before the window
 	acts                                            []Act
 	unblamedRedCandidates, candidatesWithoutCulprit int
 	opening, left, withdrawn, settings              int
@@ -564,7 +566,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		shape.Episodes, shape.Script, shape.Takes = w.episodes, nil, nil
 		shape.Rerun, shape.Rescued, shape.Whole = 0, 0, 0
 		shape.Times, shape.Probe = w.times, w.probe
-		shape.Clashing, shape.Failing = w.clashing, w.failing
+		shape.Clashing, shape.Failing, shape.Opening = w.clashing, w.failing, w.world
 	} else if was.Good > 0 {
 		shape.Flake = float64(was.Flaked) / float64(was.Good)
 	}
@@ -632,10 +634,15 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 			UnblamedRedCandidates: w.unblamedRedCandidates, CandidatesWithoutACulprit: w.candidatesWithoutCulprit,
 			WaitingAtOpen: float64(opening) / seeds, InvariantFailures: failures, SettingsInWindow: w.settings, Acts: map[string]int{"label": 0, "unlabel": 0, "head": 0, "checks": 0, "wait": 0, "conflict": 0, "hold": 0, "ejected": 0, "settings": 0}, UnattributedHolds: w.ignoredHolds, ClashingPairs: w.clashingPairs, CulpritsUnattributed: w.unattributed, UnejectedGuiltyHeads: w.unejectedGuilty, RedTrunkSpans: len(w.episodes), UnfixedRedTrunkSpans: float64(unfixed) / seeds, UnplayedRedTrunkSpans: w.unplayed, UnplayedRedTrunkMinutes: w.unplayedFor.Minutes(), DeparturesAfterAnUnconfirmedPlan: w.unconfirmedDepartures,
 		}
-		for _, a := range w.acts {
+		for _, a := range w.acts[w.seeding:] {
 			if a.At >= 0 {
 				comparison.Acts[a.Do]++
 			}
+		}
+		if w.world != nil {
+			s := NewSim(shape, w.cfg, 0)
+			s.play()
+			comparison.OpeningPlan = differences(w.world.Actions, queue.Plan(s.World(), s.cfg))
 		}
 		if len(waits) > 0 {
 			comparison.WaitP50Minutes, comparison.WaitP90Minutes = number(sc.WaitP50*shape.Build.Minutes()), number(sc.WaitP90*shape.Build.Minutes())

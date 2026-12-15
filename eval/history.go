@@ -74,6 +74,9 @@ func (s *Sim) play() {
 			h.acts[n] = h.acts[n][1:]
 		}
 	}
+	if o := s.shape.Opening; o != nil && !s.seeded && s.now >= o.At {
+		s.seed()
+	}
 }
 
 // early says an act comes sooner than recorded: a conflict, once one of the pull requests that
@@ -156,7 +159,7 @@ func (s *Sim) act(a Act) bool {
 		if s.shape.Recorded || (p.conflict || p.ahead > 0) && a.At >= h.mended[a.Number]-2*time.Minute {
 			p.conflict, p.ahead = false, 0
 		}
-		p.Head, p.Checks, p.checksGreen, p.breaks, p.Note = a.Head, queue.Pending, never, a.Breaks, ""
+		p.Head, p.Checks, p.checksGreen, p.breaks, p.Note, p.Unmergeable = a.Head, queue.Pending, never, a.Breaks, "", false
 		s.byHead[p.Head] = p.Number
 	case "checks":
 		if p.Head == a.Head {

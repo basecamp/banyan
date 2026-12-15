@@ -293,7 +293,7 @@ func TestReplayCountsTheRedTrunksNoFixEndsThatOverlapTheWindow(t *testing.T) {
 		{"inside the window", redTrunkDay, 0, 100 * time.Minute, 1, 40},
 		{"straddling its opening", redTrunkDay, 30 * time.Minute, 40 * time.Minute, 1, 20},
 		{"ending exactly at its opening", redTrunkDay, 50 * time.Minute, 40 * time.Minute, 0, 0},
-		{"wholly in the lead-in", redTrunkDay, 60 * time.Minute, 40 * time.Minute, 0, 0},
+		{"wholly before its opening", redTrunkDay, 60 * time.Minute, 40 * time.Minute, 0, 0},
 		{"starting exactly at its stop", redTrunkDay, -30 * time.Minute, 40 * time.Minute, 0, 0},
 		{"ending before it begins", reversedRedTrunkDay, 0, 100 * time.Minute, 0, 0},
 	} {
@@ -397,7 +397,7 @@ func TestReplayEndsARedTrunkNoFixEndsWhereTheTrunkLeavesIt(t *testing.T) {
 
 // The simulated half of redTrunkDay's row with its second probe read green, by the replay before
 // it played a red trunk.
-const clearedRedTrunkSimulated = `{"over_live":{"landed":1,"wait_p50":-0.42857142857142855,"wait_p90":-0.14285714285714285,"builds_per_landing":-0.3333333333333333},"simulated":{"landed":4,"wait_p50":2,"wait_p90":3,"builds_per_landing":1,"unblamed_red_candidates":0,"candidates_without_a_culprit":2,"culprits_unattributed":0,"unejected_guilty_heads":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":4,"settings_in_window":1,"acts":{"checks":4,"conflict":0,"ejected":0,"head":4,"hold":4,"label":4,"settings":1,"unlabel":0,"wait":4},"unattributed_holds":0,"wait_p50_minutes":40,"wait_p90_minutes":60,"whole_builds":4,"probes":0,"red_builds":0,"queue_added_p50_minutes":20,"queue_added_p90_minutes":50,"queue_added_over_30":1.18,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0}}`
+const clearedRedTrunkSimulated = `{"over_live":{"landed":1,"wait_p50":-0.42857142857142855,"wait_p90":-0.14285714285714285,"builds_per_landing":-0.3333333333333333},"simulated":{"landed":4,"wait_p50":2,"wait_p90":3,"builds_per_landing":1,"unblamed_red_candidates":0,"candidates_without_a_culprit":2,"culprits_unattributed":0,"unejected_guilty_heads":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":4,"opening_plan":{"actions":1,"missing":{"push":1},"extra":{"note":4,"push":1}},"settings_in_window":1,"acts":{"checks":0,"conflict":0,"ejected":0,"head":0,"hold":0,"label":0,"settings":0,"unlabel":0,"wait":0},"unattributed_holds":0,"wait_p50_minutes":40,"wait_p90_minutes":60,"whole_builds":4,"probes":0,"red_builds":0,"queue_added_p50_minutes":20,"queue_added_p90_minutes":50,"queue_added_over_30":1.18,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0}}`
 
 func TestReplayLeavesTheSimulatedHalfOfADayWithNoRedTrunkAsItWas(t *testing.T) {
 	recs := redTrunkDay()
@@ -583,8 +583,8 @@ func TestReplayPlaysAFixedRedTrunkOnlyWhereItsFixLandsAfterTheReplayOpens(t *tes
 		from time.Duration
 		want []Episode
 	}{
-		{"the fix pushed, not landed", leadIn + 55*time.Minute, []Episode{{At: -leadIn, NeedsFix: true, Fixes: []int{2}}}},
-		{"the fix landed", leadIn + 75*time.Minute, nil},
+		{"the fix pushed, not landed", 55 * time.Minute, []Episode{{At: opensAt(fixedRedTrunkDay(), 55), NeedsFix: true, Fixes: []int{2}}}},
+		{"the fix landed", 75 * time.Minute, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, w, _ := recordedWindow(t, fixedRedTrunkDay(), replayStart.Add(tc.from), replayStart.Add(tc.from+40*time.Minute))
@@ -682,8 +682,8 @@ func TestReplayPlaysARedTrunkWhoseFixsLandingTheRecordsRefused(t *testing.T) {
 			recs[i].World.Trunk, recs[i].World.PRs = "T", slices.Clone(queued)
 		}
 	}
-	_, w, _ := recordedWindow(t, recs, replayStart.Add(leadIn+75*time.Minute), replayStart.Add(leadIn+115*time.Minute))
-	if want := []Episode{{At: -leadIn, NeedsFix: true, Fixes: []int{2}}}; !reflect.DeepEqual(w.episodes, want) {
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(75*time.Minute), replayStart.Add(115*time.Minute))
+	if want := []Episode{{At: opensAt(recs, 75), NeedsFix: true, Fixes: []int{2}}}; !reflect.DeepEqual(w.episodes, want) {
 		t.Fatalf("episodes %v, want %v", w.episodes, want)
 	}
 }
@@ -830,4 +830,17 @@ func TestReplayStartsARedTrunkAtTheFoundingPushOnlyWhereTheRecordsShowIt(t *test
 			}
 		})
 	}
+}
+
+// opensAt is when a replay of the window opening that many minutes in begins: at its last
+// record at or before then.
+func opensAt(recs []queue.Recording, minutes int) time.Duration {
+	from := replayStart.Add(time.Duration(minutes) * time.Minute)
+	opens := recs[0].World.Now
+	for _, r := range recs {
+		if !r.World.Now.After(from) {
+			opens = r.World.Now
+		}
+	}
+	return opens.Sub(from)
 }

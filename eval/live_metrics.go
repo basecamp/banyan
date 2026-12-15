@@ -100,33 +100,69 @@ type liveComparison struct {
 }
 
 type simulatedMeasures struct {
-	UnblamedRedCandidates            int            `json:"unblamed_red_candidates"`
-	CandidatesWithoutACulprit        int            `json:"candidates_without_a_culprit"`
-	CulpritsUnattributed             int            `json:"culprits_unattributed"`
-	UnejectedGuiltyHeads             int            `json:"unejected_guilty_heads"`
-	RedTrunkSpans                    int            `json:"red_trunk_spans"`
-	UnfixedRedTrunkSpans             float64        `json:"unfixed_red_trunk_spans"`
-	UnplayedRedTrunkSpans            int            `json:"unplayed_red_trunk_spans"`
-	UnplayedRedTrunkMinutes          float64        `json:"unplayed_red_trunk_minutes"`
-	DeparturesAfterAnUnconfirmedPlan int            `json:"departures_after_an_unconfirmed_plan"`
-	InvariantFailures                int            `json:"invariant_failures"`
-	WaitingAtOpen                    float64        `json:"waiting_at_open"`
-	SettingsInWindow                 int            `json:"settings_in_window"`
-	Acts                             map[string]int `json:"acts"`
-	UnattributedHolds                int            `json:"unattributed_holds"`
-	ClashingPairs                    *int           `json:"clashing_pairs,omitempty"`
-	WaitP50Minutes                   *float64       `json:"wait_p50_minutes"`
-	WaitP90Minutes                   *float64       `json:"wait_p90_minutes"`
-	WholeBuilds                      float64        `json:"whole_builds"`
-	Probes                           float64        `json:"probes"`
-	RedBuilds                        float64        `json:"red_builds"`
-	QueueAddedP50Minutes             *float64       `json:"queue_added_p50_minutes"`
-	QueueAddedP90Minutes             *float64       `json:"queue_added_p90_minutes"`
-	QueueAddedOver30                 float64        `json:"queue_added_over_30"`
-	RedCandidates                    float64        `json:"red_candidates"`
-	RedPullRequests                  float64        `json:"red_pull_requests"`
-	EjectedAsCause                   float64        `json:"ejected_as_cause"`
-	LeftWaiting                      float64        `json:"left_waiting"`
+	UnblamedRedCandidates            int             `json:"unblamed_red_candidates"`
+	CandidatesWithoutACulprit        int             `json:"candidates_without_a_culprit"`
+	CulpritsUnattributed             int             `json:"culprits_unattributed"`
+	UnejectedGuiltyHeads             int             `json:"unejected_guilty_heads"`
+	RedTrunkSpans                    int             `json:"red_trunk_spans"`
+	UnfixedRedTrunkSpans             float64         `json:"unfixed_red_trunk_spans"`
+	UnplayedRedTrunkSpans            int             `json:"unplayed_red_trunk_spans"`
+	UnplayedRedTrunkMinutes          float64         `json:"unplayed_red_trunk_minutes"`
+	DeparturesAfterAnUnconfirmedPlan int             `json:"departures_after_an_unconfirmed_plan"`
+	InvariantFailures                int             `json:"invariant_failures"`
+	WaitingAtOpen                    float64         `json:"waiting_at_open"`
+	OpeningPlan                      *planDifference `json:"opening_plan,omitempty"`
+	SettingsInWindow                 int             `json:"settings_in_window"`
+	Acts                             map[string]int  `json:"acts"`
+	UnattributedHolds                int             `json:"unattributed_holds"`
+	ClashingPairs                    *int            `json:"clashing_pairs,omitempty"`
+	WaitP50Minutes                   *float64        `json:"wait_p50_minutes"`
+	WaitP90Minutes                   *float64        `json:"wait_p90_minutes"`
+	WholeBuilds                      float64         `json:"whole_builds"`
+	Probes                           float64         `json:"probes"`
+	RedBuilds                        float64         `json:"red_builds"`
+	QueueAddedP50Minutes             *float64        `json:"queue_added_p50_minutes"`
+	QueueAddedP90Minutes             *float64        `json:"queue_added_p90_minutes"`
+	QueueAddedOver30                 float64         `json:"queue_added_over_30"`
+	RedCandidates                    float64         `json:"red_candidates"`
+	RedPullRequests                  float64         `json:"red_pull_requests"`
+	EjectedAsCause                   float64         `json:"ejected_as_cause"`
+	LeftWaiting                      float64         `json:"left_waiting"`
+}
+
+// planDifference is what one plan of a world holds beside another of it: how many actions the
+// first has, and of each kind of action, how many of the first's the second lacks and how many
+// of its own the first lacks.
+type planDifference struct {
+	Actions int            `json:"actions"`
+	Missing map[string]int `json:"missing"`
+	Extra   map[string]int `json:"extra"`
+}
+
+// differences compares two plans action by action, whatever their order.
+func differences(recorded, planned []queue.Action) *planDifference {
+	d := &planDifference{Actions: len(recorded), Missing: map[string]int{}, Extra: map[string]int{}}
+	left := map[string]int{}
+	for _, a := range recorded {
+		line, _ := json.Marshal(a)
+		left[string(line)]++
+	}
+	for _, a := range planned {
+		line, _ := json.Marshal(a)
+		if left[string(line)] > 0 {
+			left[string(line)]--
+		} else {
+			d.Extra[a.Do]++
+		}
+	}
+	for _, a := range recorded {
+		line, _ := json.Marshal(a)
+		if left[string(line)] > 0 {
+			left[string(line)]--
+			d.Missing[a.Do]++
+		}
+	}
+	return d
 }
 
 type liveMeasures struct {

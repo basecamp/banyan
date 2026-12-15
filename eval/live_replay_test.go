@@ -17,9 +17,9 @@ func TestReplayQueueAddedIncludesWaitForReplacementAfterRed(t *testing.T) {
 	p, q := replayPR(1), replayPR(2)
 	next := p
 	next.Head, next.Checks = "replacement", queue.Pending
-	green := queue.Build{SHA: "green", Pushed: replayStart.Add(40 * time.Minute), Verdict: queue.Success, Chain: []queue.Member{{Number: 2, Head: q.Head, Merge: "green"}}}
+	green := queue.Build{SHA: "green", Base: "t", Pushed: replayStart.Add(40 * time.Minute), Verdict: queue.Success, Chain: []queue.Member{{Number: 2, Head: q.Head, Merge: "green"}}}
 	day := func(redAt int) []queue.Recording {
-		red := queue.Build{SHA: "red", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: p.Head, Merge: "p"}, {Number: 2, Head: q.Head, Merge: "red"}}}
+		red := queue.Build{SHA: "red", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: p.Head, Merge: "p"}, {Number: 2, Head: q.Head, Merge: "red"}}}
 		recs := []queue.Recording{replayTick(0, p, q), replayTick(redAt, p, q), replayTick(40, next, q), replayTick(72, next, q), replayTick(73, next)}
 		for i := range recs {
 			recs[i].Config = dials(1, 2, true)
@@ -85,7 +85,7 @@ func replayWindow(t *testing.T, recs []queue.Recording, minutes int) (Score, win
 	return recordedWindow(t, recs, replayStart, replayStart.Add(time.Duration(minutes)*time.Minute))
 }
 func replayShape(w window) Shape {
-	return Shape{Recorded: true, Acts: w.acts, Stop: w.stop, Build: w.build, Probe: w.probe, Times: w.times, Failing: w.failing, Episodes: w.episodes}
+	return Shape{Recorded: true, Acts: w.acts, Stop: w.stop, Build: w.build, Probe: w.probe, Times: w.times, Failing: w.failing, Episodes: w.episodes, Opening: w.world}
 }
 func runReplay(w window) *Sim {
 	s := NewSim(replayShape(w), w.cfg, 1)
@@ -302,29 +302,29 @@ func TestReplayFirstRecordFailedMergePushesNoBuild(t *testing.T) {
 		}
 	}
 }
-func TestReplayOpensFourHoursBeforeTheWindowOrAtTheFirstRecord(t *testing.T) {
+func TestReplayOpensAtTheLastRecordAtOrBeforeTheWindowOrAtTheFirstRecord(t *testing.T) {
 	p, q, gone := replayPR(1), replayPR(2), replayPR(4)
 	p.Queued = replayStart.Add(-400 * time.Minute)
 	for _, tc := range []struct {
-		name                 string
-		recs                 []queue.Recording
-		opens, first, second time.Duration
+		name         string
+		recs         []queue.Recording
+		opens, first time.Duration
+		seeded       bool
 	}{
-		{"a record before the lead-in", []queue.Recording{replayTick(-360, p), replayTick(-180, p, q), replayTick(0, p, q)}, -4 * time.Hour, -4 * time.Hour, -3 * time.Hour},
-		{"two records before the lead-in", []queue.Recording{replayTick(-360, p, gone), replayTick(-300, p), replayTick(-180, p, q), replayTick(0, p, q)}, -4 * time.Hour, -4 * time.Hour, -3 * time.Hour},
-		{"the first record within it", []queue.Recording{replayTick(-120, p), replayTick(-60, p, q), replayTick(0, p, q)}, -2 * time.Hour, -2 * time.Hour, -time.Hour},
-		{"no record before the window", []queue.Recording{replayTick(3, p), replayTick(5, p, q)}, 0, 3 * time.Minute, 5 * time.Minute},
+		{"a record at the window's start", []queue.Recording{replayTick(-360, p), replayTick(-180, p, q), replayTick(0, p, q)}, 0, 0, true},
+		{"the last record before it", []queue.Recording{replayTick(-360, p, gone), replayTick(-300, p), replayTick(-180, p, q), replayTick(5, p, q)}, -3 * time.Hour, -3 * time.Hour, true},
+		{"no record before the window", []queue.Recording{replayTick(3, p), replayTick(5, p, q)}, 0, 3 * time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, w, _ := replayWindow(t, tc.recs, 30)
-			if s := NewSim(replayShape(w), w.cfg, 1); s.now != tc.opens || w.acts[0].At != tc.first || w.acts[0].Do != "settings" {
-				t.Fatalf("opens at %v, first act %+v, want %v and %v", s.now, w.acts[0], tc.opens, tc.first)
+			if s := NewSim(replayShape(w), w.cfg, 1); s.now != tc.opens || w.acts[0].At != tc.first || w.acts[0].Do != "settings" || (w.world != nil) != tc.seeded {
+				t.Fatalf("opens at %v, first act %+v, seeded %v, want %v and %v, seeded %v", s.now, w.acts[0], w.world != nil, tc.opens, tc.first, tc.seeded)
 			}
-			if label := labelled(w, 2); !slices.Equal(label, []time.Duration{tc.second}) {
-				t.Fatalf("#2 labelled at %v, want %v", label, tc.second)
+			if label := labelled(w, 1); !slices.Equal(label, []time.Duration{tc.first}) {
+				t.Fatalf("#1 labelled at %v, want %v", label, tc.first)
 			}
 			if kinds := replayKinds(w, gone.Number); len(kinds) != 0 {
-				t.Fatalf("#4, gone by the last record before the lead-in, has acts %v", kinds)
+				t.Fatalf("#4, gone by the opening record, has acts %v", kinds)
 			}
 			s := NewSim(replayShape(w), w.cfg, 1)
 			s.now = tc.first
@@ -425,8 +425,8 @@ func TestReplayCountsTheWaitOfAPullRequestReadyBeforeTheWindowFromItsOwnReadyClo
 	if len(s.Waits) != 3 {
 		t.Fatalf("waits %v, want the three", s.Waits)
 	}
-	if _, sim := w.simulate(Shape{}, Score{}); *sim.WaitP50Minutes != 23 || *sim.WaitP90Minutes != 28 || *row.WaitP50Minutes != 20 || *row.WaitP90Minutes != 24 {
-		t.Fatalf("simulated wait p50 %v p90 %v, want 23 / 28; live %v / %v, want 20 / 24", *sim.WaitP50Minutes, *sim.WaitP90Minutes, *row.WaitP50Minutes, *row.WaitP90Minutes)
+	if _, sim := w.simulate(Shape{}, Score{}); *sim.WaitP50Minutes != 20 || *sim.WaitP90Minutes != 24 || *row.WaitP50Minutes != 20 || *row.WaitP90Minutes != 24 {
+		t.Fatalf("simulated wait p50 %v p90 %v, live %v / %v, want 20 / 24", *sim.WaitP50Minutes, *sim.WaitP90Minutes, *row.WaitP50Minutes, *row.WaitP90Minutes)
 	}
 }
 
@@ -436,10 +436,13 @@ func TestReplayCountsNothingOfALandingBeforeTheWindow(t *testing.T) {
 	recs := plannedDay(shape, dials(1, 3, true), 90, func(*Sim) {})
 	_, w, row := recordedWindow(t, recs, replayStart.Add(34*time.Minute), replayStart.Add(90*time.Minute))
 	s := runReplay(w)
-	for n, at := range map[int]time.Duration{1: -2 * time.Minute, 2: -2 * time.Minute, 4: 16 * time.Minute} {
-		if p := s.prs[n]; !p.landed || p.at != at {
-			t.Fatalf("#%d landed %v at %v, want at %v", n, p.landed, p.at, at)
+	for _, n := range []int{1, 2} {
+		if p := s.prs[n]; p != nil {
+			t.Fatalf("#%d, landed before the opening record, is in the replay: %+v", n, p)
 		}
+	}
+	if p := s.prs[4]; !p.landed || p.at != 16*time.Minute {
+		t.Fatalf("#4 landed %v at %v, want at 16m", p.landed, p.at)
 	}
 	if s.prs[4].ready != 6*time.Minute || s.Landed != 1 || !slices.Equal(s.Lands, []time.Duration{16 * time.Minute}) || !slices.Equal(s.Waits, []float64{1}) || !slices.Equal(s.Labelled, []float64{1}) || !slices.Equal(s.QueueAdded, []float64{0}) || s.LastLand != 16*time.Minute || s.Whole != 1 || s.Probes != 0 || s.RedCandidates != 0 {
 		t.Fatalf("counted %d landings %v, waits %v, labelled %v, added %v, last %v, %d whole builds, %d probes, %d red candidates", s.Landed, s.Lands, s.Waits, s.Labelled, s.QueueAdded, s.LastLand, s.Whole, s.Probes, s.RedCandidates)
@@ -457,28 +460,26 @@ func TestReplayBrokenBeforeTheWindowScoresNothingButItsFailure(t *testing.T) {
 	shape := threeQueued()
 	shape.Queue = append(shape.Queue, Queued{At: 14 * time.Minute, Number: 4})
 	recs := plannedDay(shape, dials(1, 3, false), 60, func(*Sim) {})
-	_, w, _ := recordedWindow(t, recs, replayStart.Add(20*time.Minute), replayStart.Add(60*time.Minute))
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(21*time.Minute), replayStart.Add(60*time.Minute))
 	s := NewSim(replayShape(w), w.cfg, 1)
-	landed := 0
 	s.plan = func(world queue.World, c queue.Config) []queue.Action {
 		acts := queue.Plan(world, c)
-		if p := s.prs[4]; landed == 0 && s.Landed > 0 && p != nil && p.queued && s.now < 0 {
-			landed = s.Landed
+		if p := s.prs[4]; p != nil && p.queued && s.now < 0 {
 			again := slices.Sorted(maps.Keys(s.seen))[0]
 			acts = append(acts, queue.Action{Do: "push", Build: queue.Build{SHA: again}})
 		}
 		return acts
 	}
 	s.Run()
-	if len(s.Broken) == 0 || s.now >= 0 || landed == 0 {
-		t.Fatalf("broken %v at %v after %d landings", s.Broken, s.now, landed)
+	if len(s.Broken) == 0 || s.now >= 0 {
+		t.Fatalf("broken %v at %v", s.Broken, s.now)
 	}
 	if !reflect.DeepEqual(s.scored, scored{Ejected: map[string]int{}}) || s.opening != 0 {
-		t.Fatalf("a seed broken in the lead-in scored %+v, %d waiting at the open", s.scored, s.opening)
+		t.Fatalf("a seed broken in the opening tick scored %+v, %d waiting at the open", s.scored, s.opening)
 	}
 	for _, p := range s.prs {
 		if s.leftWaiting(p) {
-			t.Fatalf("#%d left waiting by a seed broken in the lead-in", p.Number)
+			t.Fatalf("#%d left waiting by a seed broken in the opening tick", p.Number)
 		}
 	}
 }
@@ -486,7 +487,10 @@ func TestReplayBrokenBeforeTheWindowScoresNothingButItsFailure(t *testing.T) {
 func TestReplayRatesNoLandingsAnHourWhereEveryLandingIsAtZero(t *testing.T) {
 	p := replayPR(1)
 	p.Queued = replayStart.Add(-10 * time.Minute)
-	_, w, _ := replayWindow(t, []queue.Recording{replayTick(-10, p), replayTick(0, p), replayTick(30, p)}, 30)
+	passed := queue.Build{SHA: "passed", Base: "t", Chain: []queue.Member{{Number: 1, Head: p.Head, Merge: "passed"}}, Pushed: replayStart.Add(-10 * time.Minute), Verdict: queue.Success}
+	recs := []queue.Recording{replayTick(-10, p), replayTick(0, p), replayTick(30, p)}
+	recs[1].World.Builds = []queue.Build{passed}
+	_, w, _ := replayWindow(t, recs, 30)
 	w.times, w.build = []time.Duration{10 * time.Minute}, 10*time.Minute
 	if sc, _ := w.simulate(Shape{}, Score{}); sc.Landed != 1 || sc.PerHour != 0 {
 		t.Fatalf("%d landed, %v an hour", sc.Landed, sc.PerHour)
@@ -527,7 +531,7 @@ func TestReplayCountsTheWindowsOwnActsDeparturesAndHolds(t *testing.T) {
 	p, q, r := replayPR(1), replayPR(2), replayPR(3)
 	held := q
 	held.Note = "waits: it conflicts with a pull request ahead of it"
-	recs := []queue.Recording{replayTick(-20, p, held, r), replayTick(-10, p, q), replayTick(0, p, held), replayTick(10, p, held)}
+	recs := []queue.Recording{replayTick(-20, p, held, r), replayTick(-1, p, q), replayTick(1, p, held), replayTick(10, p, held)}
 	_, w, row := replayWindow(t, recs, 30)
 	_, sim := w.simulate(Shape{}, Score{})
 	if *row.Withdrawn != 0 || w.ignoredHolds != 1 || sim.UnattributedHolds != 1 {
@@ -539,15 +543,15 @@ func TestReplayCountsTheWindowsOwnActsDeparturesAndHolds(t *testing.T) {
 	recs = []queue.Recording{replayTick(-20, p, held, r), replayTick(-10, p, q, r), replayTick(0, p, held), replayTick(10, p, held)}
 	_, w, row = replayWindow(t, recs, 30)
 	_, sim = w.simulate(Shape{}, Score{})
-	if *row.Withdrawn != 0 || sim.Acts["unlabel"] != 1 || sim.Acts["label"] != 0 {
-		t.Fatalf("a withdrawal first seen at the window's start: withdrawn %d, acts %v", *row.Withdrawn, sim.Acts)
+	if *row.Withdrawn != 0 || sim.Acts["unlabel"] != 0 || sim.Acts["label"] != 0 || len(replayKinds(w, r.Number)) != 0 {
+		t.Fatalf("a withdrawal first seen in the opening record: withdrawn %d, acts %v, #3's %v", *row.Withdrawn, sim.Acts, replayKinds(w, r.Number))
 	}
 }
 
-func TestReplayLabelsAgainAtTheFirstTickFromItsReturnAPullRequestEjectedInErrorInTheLeadIn(t *testing.T) {
+func TestReplayLabelsAgainAtTheFirstTickFromItsReturnAPullRequestEjectedInError(t *testing.T) {
 	p := replayPR(1)
-	p.Queued = replayStart.Add(-13 * time.Minute)
-	_, w, _ := replayWindow(t, []queue.Recording{replayTick(-13, p), replayTick(0, p)}, 30)
+	p.Queued = replayStart
+	_, w, _ := replayWindow(t, []queue.Recording{replayTick(0, p), replayTick(13, p)}, 40)
 	until := func(stop time.Duration) *Sim {
 		s := NewSim(Shape{Recorded: true, Acts: w.acts, Stop: stop + time.Nanosecond, Build: 2 * time.Minute, Flake: 1}, w.cfg, 1)
 		s.plan = func(world queue.World, c queue.Config) []queue.Action {
@@ -559,42 +563,14 @@ func TestReplayLabelsAgainAtTheFirstTickFromItsReturnAPullRequestEjectedInErrorI
 		s.Run()
 		return s
 	}
-	if s := until(4 * time.Minute); s.now != 4*time.Minute || s.Left[1] != "culprit" || s.prs[1].queued || s.prs[1].back != 5*time.Minute {
-		t.Fatalf("at %v #1 left %q, queued %v, back at %v, want out at 4m until 5m after a wrong ejection at -5m", s.now, s.Left[1], s.prs[1].queued, s.prs[1].back)
+	if s := until(16 * time.Minute); s.now != 16*time.Minute || s.Left[1] != "culprit" || s.prs[1].queued || s.prs[1].back != 18*time.Minute {
+		t.Fatalf("at %v #1 left %q, queued %v, back at %v, want out at 16m until 18m after a wrong ejection at 8m", s.now, s.Left[1], s.prs[1].queued, s.prs[1].back)
 	}
-	if s := until(6 * time.Minute); s.now != 6*time.Minute || !s.prs[1].queued {
-		t.Fatalf("at %v #1 queued %v, want back at 6m, the first tick from zero after its return", s.now, s.prs[1].queued)
+	if s := until(18 * time.Minute); s.now != 18*time.Minute || !s.prs[1].queued {
+		t.Fatalf("at %v #1 queued %v, want back at 18m, the first tick from its return", s.now, s.prs[1].queued)
 	}
 }
 
-func TestReplayLabelsAgainBeforeTheWindowAPullRequestEjectedInErrorWhoseReturnFallsDueThen(t *testing.T) {
-	p := replayPR(1)
-	p.Queued = replayStart.Add(-21 * time.Minute)
-	_, w, _ := replayWindow(t, []queue.Recording{replayTick(-21, p), replayTick(0, p)}, 30)
-	s := NewSim(Shape{Recorded: true, Acts: w.acts, Stop: w.stop, Build: 2 * time.Minute, Flake: 1}, w.cfg, 1)
-	at := map[time.Duration]simPR{}
-	var ticks []time.Duration
-	s.plan = func(world queue.World, c queue.Config) []queue.Action {
-		for sha, b := range s.builds {
-			b.flake = s.holds[sha][1]
-		}
-		if _, ok := at[s.now]; !ok {
-			at[s.now], ticks = *s.prs[1], append(ticks, s.now)
-		}
-		return queue.Plan(world, c)
-	}
-	s.Run()
-	out, ok := at[-5*time.Minute]
-	if !ok || out.queued || out.back != -3*time.Minute || s.Left[1] != "culprit" {
-		t.Fatalf("at -5m #1 ticked %v, queued %v, back at %v, left %q; want out until -3m after a wrong ejection at -13m", ok, out.queued, out.back, s.Left[1])
-	}
-	if i := slices.Index(ticks, -5*time.Minute); i+1 >= len(ticks) || ticks[i+1] != -3*time.Minute || !at[-3*time.Minute].queued {
-		t.Fatalf("ticks %v, #1 queued at -3m %v; want queued again at -3m, the first tick from its return", ticks, at[-3*time.Minute].queued)
-	}
-	if open, ok := at[0]; !ok || !open.queued {
-		t.Fatalf("at the window's start #1 ticked %v, queued %v; want it queued", ok, open.queued)
-	}
-}
 func TestReplayTreatsLiveWinnersAlike(t *testing.T) {
 	p, q := replayPR(1), replayPR(2)
 	a, b := p, q
@@ -1859,14 +1835,10 @@ func TestReplayRowCountsTheGuiltyHeadsTheRecordDidNotEject(t *testing.T) {
 			}
 		})
 	}
-	was, w, _ := recordedWindow(t, guiltDay(), replayStart.Add(40*time.Minute), replayStart.Add(80*time.Minute))
-	if _, sim := w.simulate(Shape{}, was); sim.UnejectedGuiltyHeads != 1 || !slices.Equal(w.failing["head3"], []time.Duration{10 * time.Minute, 10 * time.Minute}) {
-		t.Fatalf("a window whose lead-in plays head3 counts %d unejected guilty heads, failing in %v", sim.UnejectedGuiltyHeads, w.failing["head3"])
+	if w := guiltyAtTheOpenDay(t); w.unejectedGuilty != 1 || !slices.Equal(slices.Sorted(slices.Values(w.failing["head3"])), []time.Duration{6 * time.Minute, 8 * time.Minute}) {
+		t.Fatalf("a window opening on a guilty head that failed before it counts %d unejected guilty heads, failing in %v", w.unejectedGuilty, w.failing["head3"])
 	}
-	if w := leadInGuiltDay(t); w.unejectedGuilty != 1 || !slices.Equal(slices.Sorted(slices.Values(w.failing["head3"])), []time.Duration{6 * time.Minute, 8 * time.Minute}) {
-		t.Fatalf("a lead-in whose guilty head fails faster than its green builds counts %d unejected guilty heads, failing in %v", w.unejectedGuilty, w.failing["head3"])
-	}
-	was, w, _ = recordedWindow(t, guiltDay(), replayStart.Add(leadIn+40*time.Minute), replayStart.Add(leadIn+80*time.Minute))
+	was, w, _ := recordedWindow(t, guiltDay(), replayStart.Add(evidenceReach+40*time.Minute), replayStart.Add(evidenceReach+80*time.Minute))
 	if _, sim := w.simulate(Shape{}, was); sim.UnejectedGuiltyHeads != 0 {
 		t.Fatalf("a replay opening after head3 left counts %d unejected guilty heads", sim.UnejectedGuiltyHeads)
 	}
@@ -1896,10 +1868,10 @@ func withTimes(shared []time.Duration, failing map[queue.SHA][]time.Duration) fu
 
 var twoShared = []time.Duration{5 * time.Minute, 17 * time.Minute}
 
-// leadInGuiltDay is a replay of the planner's own day on which #3 breaks the build of #1, #2 and
-// #3 twice, in 6 and then 8 minutes, the round between them passing in 4, and its author pushes
-// a clean head at 22m. Every later build takes 30, and the window opens at 30m.
-func leadInGuiltDay(t *testing.T) window {
+// guiltyAtTheOpenDay is a replay of the planner's own day on which #3 breaks the build of #1, #2
+// and #3 twice, in 6 and then 8 minutes, the round between them passing in 4, and its author
+// pushes a clean head at 22m. Every later build takes 30, and the window opens at 9m.
+func guiltyAtTheOpenDay(t *testing.T) window {
 	shape := threeQueued(3)
 	shape.Takes = slices.Repeat([]time.Duration{30 * time.Minute}, 40)
 	shape.Takes[0], shape.Takes[1], shape.Takes[2], shape.Takes[3] = 6*time.Minute, 4*time.Minute, 4*time.Minute, 8*time.Minute
@@ -1909,20 +1881,21 @@ func leadInGuiltDay(t *testing.T) window {
 			s.byHead[p.Head] = 3
 		}
 	})
-	_, w, _ := recordedWindow(t, recs, replayStart.Add(30*time.Minute), replayStart.Add(150*time.Minute))
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(9*time.Minute), replayStart.Add(150*time.Minute))
 	return w
 }
 
-func TestReplayGuiltyHeadFailsInTheTimesItFailedInTheLeadIn(t *testing.T) {
-	w := leadInGuiltDay(t)
+func TestReplayGuiltyHeadFailsInTheTimesItFailedBeforeTheWindow(t *testing.T) {
+	w := guiltyAtTheOpenDay(t)
 	failing := slices.Sorted(slices.Values(w.failing["head3"]))
 	if !heldGuilty(w, 3, "head3") || !slices.Equal(failing, []time.Duration{6 * time.Minute, 8 * time.Minute}) || len(w.failing) != 1 {
 		t.Fatalf("guilty %v, failing times %v", heldGuilty(w, 3, "head3"), w.failing)
 	}
-	if !slices.Equal(w.times, []time.Duration{30 * time.Minute, 30 * time.Minute}) {
-		t.Fatalf("shared sample %v, want the window's two builds of 30m", w.times)
+	if !slices.Equal(slices.Sorted(slices.Values(w.times)), []time.Duration{4 * time.Minute, 4 * time.Minute, 30 * time.Minute, 30 * time.Minute}) {
+		t.Fatalf("shared sample %v, want the window's two rounds of 4m and two builds of 30m", w.times)
 	}
-	if s, sha := firstTreeHolding(t, w, 3, func(*Shape) {}); s.now >= 0 || !slices.Contains(failing, s.builds[sha].end-s.now) {
+	rounds := func(shape *Shape) { shape.Times = []time.Duration{4 * time.Minute} }
+	if s, sha := firstTreeHolding(t, w, 3, rounds); s.prs[3].Head != "head3" || !slices.Contains(failing, s.builds[sha].end-s.now) {
 		t.Fatalf("the tree #3 breaks, pushed at %v, took %v, want one of %v", s.now, s.builds[sha].end-s.now, failing)
 	}
 }

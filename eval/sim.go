@@ -55,6 +55,8 @@ type Shape struct {
 	// answered as in Times, by the head. A whole build of a tree that holds such a head takes one
 	// of its times in place of one from Times.
 	Failing map[queue.SHA][]time.Duration
+	// Opening is the recorded world a replay opens on, nil where it opens on none.
+	Opening *Opening
 	// Rerun says the CI runs a red build's failed jobs once more before it reports, which
 	// takes this much longer, and Rescued is the share of flakes that pass then.
 	Rerun   time.Duration
@@ -79,6 +81,31 @@ type Shape struct {
 	// Otherwise it takes a build up a few seconds after the push, and builds pushed together
 	// in no order: that is the order they join the line for an agent in.
 	Instant bool
+}
+
+// Opening is a recorded world: the trunk, the pull requests queued as recorded, the builds
+// standing, and every answer the git gave its tick, which planned Actions on it. Its times are
+// from From, the replay's zero, and At is the record's own.
+type Opening struct {
+	From    time.Time
+	At      time.Duration
+	Trunk   queue.SHA
+	PRs     []queue.PR
+	Builds  []Standing
+	Answers map[string]queue.Answer
+	Seen    []queue.SHA
+	Actions []queue.Action
+}
+
+// Standing is a build standing in an opening record as the record read it, with when CI began
+// it, never where no record says, and its answer and when the records first read it. A build
+// the records never read answered has a Pending answer, and Answered is the last time they read
+// it pending. Guilty says it holds a head that breaks the build.
+type Standing struct {
+	queue.Build
+	Start, Answered time.Duration
+	Answer          queue.Verdict
+	Guilty          bool
 }
 
 // Queued is a pull request a case queues by hand, with its hidden facts.
@@ -134,7 +161,8 @@ type simBuild struct {
 	lost       bool
 	flake      bool
 	errored    bool
-	guilty     bool // its tree, at the heads it was pushed with, fails for a pull request's own reason
+	guilty     bool          // its tree, at the heads it was pushed with, fails for a pull request's own reason
+	answer     queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
 }
 
 // Sim is one simulated world: the repository, its CI and the hidden facts that decide
@@ -162,6 +190,10 @@ type Sim struct {
 	alone   *pool // the same pool and the same other builds, with no queue
 
 	crashAfterPush bool
+
+	answers map[string]queue.Answer // what a recorded git answered, for the commits it was asked about
+	seeded  bool                    // the opening world is in place
+	forced  bool                    // a recorded verdict fails a build for no reason the world holds
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
 	readiness bool
@@ -210,6 +242,9 @@ func NewSim(shape Shape, cfg queue.Config, seed int64) *Sim {
 		trunk: "trunk0", prs: map[int]*simPR{}, byHead: map[queue.SHA]int{}, builds: map[queue.SHA]*simBuild{},
 		holds: map[queue.SHA]map[int]bool{"trunk0": {}}, under: map[queue.SHA]queue.SHA{}, merges: map[queue.SHA]queue.Member{}, trunks: map[queue.SHA]bool{"trunk0": true}, seen: map[queue.SHA]bool{}, Left: map[int]string{},
 		scored: scored{Ejected: map[string]int{}}}
+	if shape.Opening != nil {
+		s.epoch = shape.Opening.From
+	}
 	if shape.Agents > 0 {
 		s.pool, s.alone = newPool(shape, seed), newPool(shape, seed)
 	}
@@ -249,6 +284,12 @@ func (s *Sim) queue() {
 
 func (s *Sim) commit(parent queue.SHA, head queue.SHA, note string, adds int) queue.SHA {
 	sha := fmt.Sprintf("%x", sha1.Sum([]byte(parent+"|"+head+"|"+note)))
+	s.made(sha, parent, head, adds)
+	return sha
+}
+
+// made enters a commit on parent, merging head as pull request adds where adds is set.
+func (s *Sim) made(sha, parent, head queue.SHA, adds int) {
 	if _, ok := s.holds[sha]; !ok {
 		in := map[int]bool{}
 		for n := range s.holds[parent] {
@@ -262,7 +303,14 @@ func (s *Sim) commit(parent queue.SHA, head queue.SHA, note string, adds int) qu
 			s.merges[sha] = queue.Member{Number: adds, Head: head, Merge: sha}
 		}
 	}
-	return sha
+}
+
+// trunkHolds enters a commit the trunk holds, which holds no pull request of the replay's.
+func (s *Sim) trunkHolds(sha queue.SHA) {
+	s.trunks[sha] = true
+	if _, ok := s.holds[sha]; !ok {
+		s.holds[sha] = map[int]bool{}
+	}
 }
 
 // advance puts the trunk at sha, which holds every commit under it.
@@ -293,6 +341,14 @@ func (s *Sim) read(b queue.Build) queue.Build {
 }
 
 func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
+	if len(s.answers) > 0 {
+		if a, ok := s.answers[fmt.Sprintf("merge %s %d %s %q", parent, pr.Number, pr.Head, note)]; ok {
+			if a.OK {
+				s.made(a.SHA, parent, pr.Head, pr.Number)
+			}
+			return a.SHA, a.OK
+		}
+	}
 	p := s.prs[pr.Number]
 	if p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head) {
 		return "", false
@@ -323,8 +379,71 @@ func (s *Sim) leftWaiting(p *simPR) bool {
 	return s.now >= 0 && p.queued && !p.landed && waitsOnTheQueue(pr)
 }
 
-func (s *Sim) Mark(parent queue.SHA, note string) queue.SHA { return s.commit(parent, "", note, 0) }
-func (s *Sim) Seen(sha queue.SHA) bool                      { return s.seen[sha] }
+func (s *Sim) Mark(parent queue.SHA, note string) queue.SHA {
+	if a, ok := s.answers[fmt.Sprintf("mark %s %q", parent, note)]; ok && len(s.answers) > 0 {
+		s.made(a.SHA, parent, "", 0)
+		return a.SHA
+	}
+	return s.commit(parent, "", note, 0)
+}
+
+func (s *Sim) Seen(sha queue.SHA) bool { return s.seen[sha] }
+
+// seed puts the opening world in place: its trunk and git, each pull request as recorded, and
+// each build standing in it.
+func (s *Sim) seed() {
+	o := s.shape.Opening
+	s.seeded, s.answers, s.trunk = true, o.Answers, o.Trunk
+	s.trunkHolds(o.Trunk)
+	for _, pr := range o.PRs {
+		if p := s.prs[pr.Number]; p != nil {
+			p.PR = pr
+		}
+	}
+	for _, sha := range o.Seen {
+		s.seen[sha] = true
+	}
+	for _, b := range o.Builds {
+		s.stand(b)
+	}
+}
+
+// stand enters a build of the opening world with its commits. Where the records never read it
+// answered it takes a time and a fate drawn as a build pushed then would, and answers no earlier
+// than just after the last record that read it pending.
+func (s *Sim) stand(b Standing) {
+	s.trunkHolds(b.Base)
+	parent := b.Base
+	for i, m := range b.Chain {
+		sha := m.Merge
+		if i == len(b.Chain)-1 && b.Kind == queue.Candidate {
+			sha = b.SHA
+		}
+		s.made(sha, parent, m.Head, m.Number)
+		if s.prs[m.Number] == nil {
+			p := &simPR{back: never, gone: true}
+			p.Number, p.Head = m.Number, m.Head
+			s.prs[m.Number] = p
+		}
+		parent = sha
+	}
+	if b.Kind != queue.Candidate {
+		s.made(b.SHA, parent, "", 0)
+	}
+	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer}
+	if b.Answer == queue.Pending {
+		sb.end = max(b.Pushed.Sub(s.epoch)+s.takes(b.Build, b.Guilty), b.Answered+time.Second)
+		sb.start = min(sb.start, sb.end)
+		fate, flake := s.rng.Float64(), s.shape.Flake
+		if b.Kind == queue.Probe {
+			flake = s.shape.ProbeFlake
+		}
+		sb.errored = fate < s.shape.Errored
+		sb.flake = !sb.errored && fate < s.shape.Errored+flake
+	}
+	s.forced = s.forced || b.Answer == queue.Failure || b.Answer == queue.Error
+	s.builds[b.SHA], s.seen[b.SHA] = sb, true
+}
 
 func (s *Sim) chance(p float64) bool { return p > 0 && s.rng.Float64() < p }
 
@@ -453,7 +572,7 @@ func (s *Sim) flakes() bool {
 			return true
 		}
 	}
-	return s.shape.Script == nil && (s.shape.Flake > 0 || s.shape.ProbeFlake > 0)
+	return s.forced || s.shape.Script == nil && (s.shape.Flake > 0 || s.shape.ProbeFlake > 0)
 }
 
 func (s *Sim) verdict(b *simBuild) queue.Verdict {
@@ -526,12 +645,16 @@ func (s *Sim) step(at time.Duration) {
 	}
 	for _, sha := range s.shas() {
 		if b := s.builds[sha]; b.Verdict == queue.Pending && !b.lost && s.now >= b.end {
-			if b.errored || !s.shape.Recorded && s.chance(s.shape.Errored) {
+			switch {
+			case b.answer != queue.Pending:
+				b.Verdict = b.answer
+			case b.errored || !s.shape.Recorded && s.chance(s.shape.Errored):
 				b.Verdict = queue.Error
 				s.say("  %.7s errored", sha)
 				continue
+			default:
+				b.Verdict = s.verdict(b)
 			}
-			b.Verdict = s.verdict(b)
 			if b.Kind != queue.Probe && b.Verdict == queue.Failure {
 				s.Red++
 				if b.Kind == queue.Candidate {
@@ -555,7 +678,7 @@ func (s *Sim) step(at time.Duration) {
 	}
 }
 
-// open starts the window a recorded replay scores: what was counted before it is the lead-in's,
+// open starts the window a recorded replay scores: what was counted before it is the opening tick's,
 // and the pull requests waiting on the queue now are those waiting at its start.
 func (s *Sim) open() {
 	s.scored = scored{Ejected: map[string]int{}}
@@ -765,35 +888,14 @@ func (s *Sim) push(b queue.Build) {
 		return
 	}
 	s.seen[b.SHA] = true
-	d, flake, guilty := s.shape.Build, s.shape.Flake, s.guilty(s.holds[b.SHA])
+	flake, guilty := s.shape.Flake, s.guilty(s.holds[b.SHA])
 	if b.Kind == queue.Probe {
 		flake = s.shape.ProbeFlake
-		if s.shape.Probe > 0 {
-			d = s.shape.Probe
-		}
 		s.Probes++
 	} else {
 		s.Whole++
 	}
-	if s.shape.Spread > 0 {
-		d += time.Duration(float64(d) * s.shape.Spread * (2*s.rng.Float64() - 1))
-	}
-	if s.shape.Fails > 0 && b.Kind != queue.Probe && guilty {
-		d = time.Duration(float64(d) * s.shape.Fails)
-	}
-	if s.started < len(s.shape.Takes) && s.shape.Takes[s.started] > 0 {
-		d = s.shape.Takes[s.started]
-	}
-	if b.Kind != queue.Probe {
-		if fails, ok := s.failing(b.SHA); ok {
-			d = fails
-		} else if len(s.shape.Times) > 0 {
-			d = s.shape.Times[s.rng.Intn(len(s.shape.Times))]
-			if b.Kind == queue.Check && s.shape.Whole > 0 {
-				d = s.shape.Whole
-			}
-		}
-	}
+	d := s.takes(b, guilty)
 
 	sb := &simBuild{Build: b, start: s.now + s.pickup(b.SHA), end: s.now + d, lost: s.chance(s.shape.Lost), guilty: guilty}
 	s.Minutes += d.Minutes()
@@ -816,6 +918,34 @@ func (s *Sim) push(b queue.Build) {
 	}
 	s.started++
 	s.builds[b.SHA] = sb
+}
+
+// takes is how long a build pushed now takes CI to answer.
+func (s *Sim) takes(b queue.Build, guilty bool) time.Duration {
+	d := s.shape.Build
+	if b.Kind == queue.Probe && s.shape.Probe > 0 {
+		d = s.shape.Probe
+	}
+	if s.shape.Spread > 0 {
+		d += time.Duration(float64(d) * s.shape.Spread * (2*s.rng.Float64() - 1))
+	}
+	if s.shape.Fails > 0 && b.Kind != queue.Probe && guilty {
+		d = time.Duration(float64(d) * s.shape.Fails)
+	}
+	if s.started < len(s.shape.Takes) && s.shape.Takes[s.started] > 0 {
+		d = s.shape.Takes[s.started]
+	}
+	if b.Kind != queue.Probe {
+		if fails, ok := s.failing(b.SHA); ok {
+			d = fails
+		} else if len(s.shape.Times) > 0 {
+			d = s.shape.Times[s.rng.Intn(len(s.shape.Times))]
+			if b.Kind == queue.Check && s.shape.Whole > 0 {
+				d = s.shape.Whole
+			}
+		}
+	}
+	return d
 }
 
 // failing is how long a whole build of this tree takes to fail by the recorded failing times of
@@ -926,6 +1056,11 @@ func (s *Sim) Run() {
 				}
 				if s.now < 0 {
 					next = min(next, 0)
+				}
+				for _, b := range s.builds {
+					if b.answer != queue.Pending && b.Verdict == queue.Pending && b.end > s.now {
+						next = min(next, b.end)
+					}
 				}
 			}
 			if next >= s.shape.Stop {
