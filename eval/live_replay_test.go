@@ -1790,7 +1790,7 @@ func cleanDay() []queue.Recording {
 
 // The simulated half of cleanDay's row as the replay before it held guilty a head that left
 // unejected, which had no count of those heads.
-const cleanDaySimulated = `{"over_live":{"landed":0,"wait_p50":0,"wait_p90":0.1111111111111111,"builds_per_landing":0.13100000000000006},"simulated":{"landed":8,"wait_p50":1.4,"wait_p90":2,"builds_per_landing":0.706875,"unblamed_red_candidates":0,"candidates_without_a_culprit":5,"culprits_unattributed":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":0,"settings_in_window":1,"acts":{"checks":8,"conflict":0,"ejected":0,"head":8,"hold":8,"label":8,"settings":1,"unlabel":0,"wait":8},"unattributed_holds":0,"wait_p50_minutes":14,"wait_p90_minutes":20,"whole_builds":5.655,"probes":0,"red_builds":0,"queue_added_p50_minutes":4,"queue_added_p90_minutes":8,"queue_added_over_30":0,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0}}`
+const cleanDaySimulated = `{"over_live":{"landed":0,"wait_p50":0,"wait_p90":0.1111111111111111,"builds_per_landing":0.13100000000000006},"simulated":{"landed":8,"wait_p50":1.4,"wait_p90":2,"builds_per_landing":0.706875,"unblamed_red_candidates":0,"candidates_without_a_culprit":5,"culprits_unattributed":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":0,"settings_in_window":1,"acts":{"checks":8,"conflict":0,"ejected":0,"head":8,"hold":8,"label":8,"settings":1,"unlabel":0,"wait":8},"unattributed_holds":0,"wait_p50_minutes":14,"wait_p90_minutes":20,"whole_builds":5.655,"probes":0,"red_builds":0,"queue_added_p50_minutes":4,"queue_added_p90_minutes":8,"queue_added_over_30":0,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0,"landed_on_builds_standing_at_open":0}}`
 
 func TestReplayLeavesTheSimulatedHalfOfACleanDayAsItWas(t *testing.T) {
 	out, err := captureLiveRun(t, writeLive(t, cleanDay()), "hey2", replayStart.Format(time.RFC3339), replayStart.Add(160*time.Minute).Format(time.RFC3339), true)
@@ -2369,5 +2369,24 @@ func TestReplayLabelsAgainBeforeZeroAPullRequestEjectedInErrorWhoseReturnFallsDu
 	}
 	if open, ok := at[0]; !ok || !open.queued || open.ready != -21*time.Minute {
 		t.Fatalf("at the window's start #1 ticked %v, queued %v, ready at %v; want it queued on its clock from -21m", ok, open.queued, open.ready)
+	}
+}
+
+func TestReplayRowCountsTheLandingsOnBuildsStandingAtTheOpeningOnEachSide(t *testing.T) {
+	out, err := captureLiveRun(t, writeLive(t, cleanDay()), "hey2", replayStart.Add(31*time.Minute).Format(time.RFC3339), replayStart.Add(160*time.Minute).Format(time.RFC3339), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		Live      *int `json:"landed_on_builds_standing_at_open"`
+		Simulated struct {
+			Mean *float64 `json:"landed_on_builds_standing_at_open"`
+		} `json:"simulated"`
+	}
+	if err := json.Unmarshal([]byte(out), &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.Live == nil || *row.Live != 2 || row.Simulated.Mean == nil || *row.Simulated.Mean != 2 {
+		t.Fatalf("landings on builds standing at the opening: live %v, simulated %v; want 2 each", row.Live, row.Simulated.Mean)
 	}
 }

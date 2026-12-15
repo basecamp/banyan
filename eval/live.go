@@ -411,6 +411,13 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.Arrivals, row.WaitingAtOpen, row.SettingsInWindow, row.LeftWaiting = &arrivals, &opening, &configs, &left
 		row.Withdrawn = &win.withdrawn
 		row.DeparturesAfterAnUnconfirmedPlan = &win.unconfirmedDepartures
+		if win.world != nil {
+			stood := 0
+			for _, b := range win.world.Builds {
+				stood += landedOn[b.SHA]
+			}
+			row.LandedOnBuildsStandingAtOpen = &stood
+		}
 	}
 	if row.SplitLandings+row.UnsplitLandings != landed {
 		return Score{}, window{}, liveRow{}, fmt.Errorf("split landings do not match counted landings")
@@ -574,7 +581,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 	var waits, labelled, ejects []float64
 	var added []float64
 	whole, wrong, hours := 0, 0, 0.0
-	probes, red, causes, left, opening, failures, unfixed := 0, 0, 0, 0, 0, 0, 0
+	probes, red, causes, left, opening, failures, unfixed, stood := 0, 0, 0, 0, 0, 0, 0, 0
 	redCandidates, redPullRequests, over30 := 0, 0, 0
 	for _, s := range each(seeds, func(i int) *Sim {
 		world, rng := shape, rand.New(rand.NewSource(int64(i)))
@@ -589,7 +596,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		return s
 	}) {
 		sc.Landed, whole, wrong, hours = sc.Landed+s.Landed, whole+s.Whole, wrong+s.Wrong, hours+s.LastLand.Hours()
-		probes, red, causes = probes+s.Probes, red+s.Red, causes+s.Ejected["culprit"]
+		probes, red, causes, stood = probes+s.Probes, red+s.Red, causes+s.Ejected["culprit"], stood+s.Stood
 		redCandidates, redPullRequests = redCandidates+s.RedCandidates, redPullRequests+s.RedPullRequests
 		added = append(added, s.QueueAdded...)
 		for _, minutes := range s.QueueAdded {
@@ -628,7 +635,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		comparison.Landed = number(float64(sc.Landed) / seeds)
 		comparison.simulatedMeasures = &simulatedMeasures{
 			WholeBuilds: float64(whole) / seeds, Probes: float64(probes) / seeds,
-			RedBuilds: float64(red) / seeds, EjectedAsCause: float64(causes) / seeds, LeftWaiting: float64(left) / seeds,
+			RedBuilds: float64(red) / seeds, EjectedAsCause: float64(causes) / seeds, LeftWaiting: float64(left) / seeds, LandedOnBuildsStandingAtOpen: float64(stood) / seeds,
 			QueueAddedP50Minutes: median(added), QueueAddedP90Minutes: quantile(added, 90), QueueAddedOver30: float64(over30) / seeds,
 			RedCandidates: float64(redCandidates) / seeds, RedPullRequests: float64(redPullRequests) / seeds,
 			UnblamedRedCandidates: w.unblamedRedCandidates, CandidatesWithoutACulprit: w.candidatesWithoutCulprit,

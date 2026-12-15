@@ -58,6 +58,7 @@ type liveRow struct {
 	LeftWaiting                      *int       `json:"left_waiting,omitempty"`
 	Withdrawn                        *int       `json:"withdrawn,omitempty"`
 	LandingsWithoutAWait             *int       `json:"landings_without_a_wait,omitempty"`
+	LandedOnBuildsStandingAtOpen     *int       `json:"landed_on_builds_standing_at_open,omitempty"`
 	UnconfirmedLandingPlans          *int       `json:"unconfirmed_landing_plans,omitempty"`
 	BuildMedianMinutes               *float64   `json:"build_median_minutes"`
 	WaitP50                          *float64   `json:"wait_p50"`
@@ -129,6 +130,7 @@ type simulatedMeasures struct {
 	RedPullRequests                  float64         `json:"red_pull_requests"`
 	EjectedAsCause                   float64         `json:"ejected_as_cause"`
 	LeftWaiting                      float64         `json:"left_waiting"`
+	LandedOnBuildsStandingAtOpen     float64         `json:"landed_on_builds_standing_at_open"`
 }
 
 // planDifference is what one plan of a world holds beside another of it: how many actions the

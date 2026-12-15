@@ -278,6 +278,7 @@ type scored struct {
 	Ejects   []float64 // ready to ejected as the cause, in build times
 	LastLand time.Duration
 	Lands    []time.Duration // when each pull request landed
+	Stood    int             // pull requests landed on a build standing at the opening
 
 	RedCandidates   int
 	RedPullRequests int
@@ -1069,7 +1070,7 @@ func (s *Sim) land(a queue.Action) {
 	if !ok {
 		return
 	}
-	pushed := s.builds[a.SHA].Pushed.Sub(s.epoch)
+	pushed, stood := s.builds[a.SHA].Pushed.Sub(s.epoch), s.builds[a.SHA].stood
 	for _, m := range a.Members {
 		p := s.prs[m.Number]
 		if p.landed {
@@ -1077,6 +1078,9 @@ func (s *Sim) land(a queue.Action) {
 		}
 		p.landed, p.queued, p.at = true, false, s.now
 		s.Landed++
+		if stood {
+			s.Stood++
+		}
 		s.Lands = append(s.Lands, s.now)
 		s.Waits = append(s.Waits, float64(s.now-p.ready)/float64(s.shape.Build))
 		s.Labelled = append(s.Labelled, float64(s.now-p.arrived)/float64(s.shape.Build))
