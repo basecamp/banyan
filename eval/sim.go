@@ -449,6 +449,32 @@ func (s *Sim) seed() {
 	for _, b := range o.Builds {
 		s.stand(b)
 	}
+	for _, b := range o.Builds {
+		s.Broken = append(s.Broken, s.misread(b.Build)...)
+	}
+}
+
+// misread is how the seeded world fails a build standing in the opening: git built its chain,
+// so it reads back with the base and chain the record gives it, and every commit it names is one
+// the world holds.
+func (s *Sim) misread(b queue.Build) []string {
+	var missed []string
+	if r := s.read(b); r.Base != b.Base || !slices.Equal(r.Chain, b.Chain) {
+		missed = append(missed, fmt.Sprintf("seed: %.12s reads on %.12s with %d members, the record's on %.12s with %d", b.SHA, r.Base, len(r.Chain), b.Base, len(b.Chain)))
+	}
+	names := []queue.SHA{b.SHA, b.Base}
+	for _, m := range b.Chain {
+		names = append(names, m.Merge)
+	}
+	if b.Kind != queue.Candidate && b.Of != "" {
+		names = append(names, b.Of)
+	}
+	for _, sha := range names {
+		if _, ok := s.holds[sha]; !ok {
+			missed = append(missed, fmt.Sprintf("seed: %.12s names %.12s, which the world does not hold", b.SHA, sha))
+		}
+	}
+	return missed
 }
 
 // stand enters a build of the opening world with its commits. Where the records never read it

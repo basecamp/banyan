@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -113,5 +114,43 @@ func TestReplayRefusesAPairItsPairsClashThatNoStandingChainMergedInThatOrder(t *
 	}
 	if merges(s, onto(t, s, "t", 3), 1) {
 		t.Error("#1 merged onto #3, which no standing chain merged it above")
+	}
+}
+
+// misseededDay opens on a build whose commits the seeded world cannot hold as the record gives
+// them.
+func misseededDay(t *testing.T, standing queue.Build) *Sim {
+	t.Helper()
+	one, two := replayPR(1), replayPR(2)
+	opening := replayTick(4, one, two)
+	opening.World.Builds = []queue.Build{standing}
+	_, w, _ := recordedWindow(t, []queue.Recording{opening, replayTick(40, one, two)}, replayStart.Add(5*time.Minute), replayStart.Add(40*time.Minute))
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	return s
+}
+
+func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
+	one, two := replayPR(1), replayPR(2)
+	for _, tc := range []struct {
+		name  string
+		build queue.Build
+		want  string
+	}{
+		{"a retried candidate's plain merge, which no commit of the world is", queue.Build{SHA: "x2", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "x"}}},
+			"seed: x2 names x, which the world does not hold"},
+		{"a probe of a candidate no build stands for", queue.Build{SHA: "p", Kind: queue.Probe, Round: 1, Of: "gone", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 2, Head: two.Head, Merge: "m2"}}},
+			"seed: p names gone, which the world does not hold"},
+		{"a chain whose member merges onto a commit it does not stand on", queue.Build{SHA: "y", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "t"}, {Number: 2, Head: two.Head, Merge: "y"}}},
+			"seed: y reads on t with 1 members, the record's on t with 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if s := misseededDay(t, tc.build); !slices.Contains(s.Broken, tc.want) {
+				t.Errorf("broken %q, want %q", s.Broken, tc.want)
+			}
+		})
+	}
+	if s := misseededDay(t, queue.Build{SHA: "z", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "m1"}, {Number: 2, Head: two.Head, Merge: "z"}}}); len(s.Broken) > 0 {
+		t.Errorf("broken %q on a stack the seeded world holds whole", s.Broken)
 	}
 }
