@@ -569,3 +569,17 @@ func TestReplayPairsAnswerAHeadHeldAtTheOpeningFromGitWhereItsClashIsQueued(t *t
 		t.Error("Q, held at the opening behind A that git says it clashes with, was not refused onto A alone")
 	}
 }
+
+func TestReplayPairsReachNoRecordBeforeTheirReachAcrossAGapInTheRecords(t *testing.T) {
+	g := newPairRepo(t)
+	h := g.heads()
+	a, q, gone := pairPR(1, h.a, -20000), pairPR(3, h.q, -19998), pairPR(9, "0123456789abcdef0123456789abcdef01234567", -19999)
+	old, before, start := replayTick(-300, gone, a, q), replayTick(-60, a, q), replayTick(0, a, q)
+	for _, r := range []*queue.Recording{&old, &before, &start} {
+		failsOnto(r, q, a)
+	}
+	_, w, _ := pairWindow(t, []queue.Recording{old, before, start, replayTick(10, a, q)}, 60, g.dir)
+	if heldActs(w, q.Number) != 0 || w.ignoredHolds != 0 {
+		t.Fatalf("Q's hold acts %d, unattributed holds %d, want git to answer it from the records in reach", heldActs(w, q.Number), w.ignoredHolds)
+	}
+}

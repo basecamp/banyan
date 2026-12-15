@@ -166,11 +166,9 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	answered := map[queue.SHA]bool{}
 	if clone != "" {
 		beside := map[queue.SHA]map[queue.SHA]bool{}
-		reached := 0
-		for i, r := range recs[:windowIndex] {
-			if !r.World.Now.After(start.Add(-evidenceReach)) {
-				reached = i
-			}
+		reached := slices.IndexFunc(recs, func(r queue.Recording) bool { return !r.World.Now.Before(start.Add(-evidenceReach)) })
+		if reached < 0 || reached > windowIndex {
+			reached = windowIndex
 		}
 		reachedRecs := recs[reached:]
 		for i, r := range reachedRecs {
