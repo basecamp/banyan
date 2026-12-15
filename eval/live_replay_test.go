@@ -2038,3 +2038,96 @@ func TestReplayLeavesTheLiveHalfOfTheRowAsItWas(t *testing.T) {
 		t.Fatalf("live half changed:\n%s\n%s", live, guiltDayLive)
 	}
 }
+
+// redBeforeTheWindow is the planner's own day on a git whose commits the replay's simulator
+// never makes. #1, #2 and #3 are queued at 2m and their candidate fails at 12m for no reason of
+// theirs; #4 to #9 queue behind it while rounds look for a cause, and #10 conflicts with the
+// trunk. At 24m the third round is pushed beside the candidate of #1, #6, #7 and #8, which was
+// pushed at 22m and lands at 32m; the tick's last pass at 24m, which planned nothing, is not
+// recorded.
+func redBeforeTheWindow() []queue.Recording {
+	shape := Shape{Build: 10 * time.Minute, Script: []bool{true}}
+	for n := 1; n <= 3; n++ {
+		shape.Queue = append(shape.Queue, Queued{At: tick, Number: n})
+	}
+	for n := 4; n <= 9; n++ {
+		shape.Queue = append(shape.Queue, Queued{At: time.Duration(2*n+2) * time.Minute, Number: n})
+	}
+	shape.Queue = append(shape.Queue, Queued{At: 8 * time.Minute, Number: 10, Conflict: true})
+	s := NewSim(shape, dials(1, 4, false), 1)
+	s.epoch, s.trunk, s.holds["root"], s.trunks["root"] = replayStart, "root", map[int]bool{}, true
+	var recs []queue.Recording
+	s.plan = func(w queue.World, c queue.Config) []queue.Action {
+		rec := queue.Record(w, c)
+		if last := len(recs) - 1; last < 0 || !recs[last].World.Now.Equal(w.Now) || len(rec.Actions) > 0 || w.Now != replayStart.Add(24*time.Minute) {
+			recs = append(recs, *rec)
+		}
+		return rec.Actions
+	}
+	for s.now < 50*time.Minute {
+		s.Step()
+	}
+	return recs
+}
+
+// openingPlan is the replay's first plan at its opening record's time, beside that record's own.
+func openingPlan(t *testing.T, w window, recs []queue.Recording, from time.Time) (got, want []string) {
+	t.Helper()
+	var opening queue.Recording
+	for _, r := range recs {
+		if !r.World.Now.After(from) {
+			opening = r
+		}
+	}
+	at := opening.World.Now.Sub(from)
+	s := NewSim(replayShape(w), w.cfg, 1)
+	planned := false
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		acts := queue.Plan(world, c)
+		if !planned && s.now == at {
+			planned = true
+			got = actionLines(acts)
+		}
+		return acts
+	}
+	s.Run()
+	if !planned {
+		t.Fatalf("the replay never planned at %v, its opening record", at)
+	}
+	return got, actionLines(opening.Actions)
+}
+
+func landedAt(p *simPR) any {
+	if p == nil || !p.landed {
+		return "never"
+	}
+	return p.at
+}
+
+func actionLines(acts []queue.Action) []string {
+	lines := []string{}
+	for _, a := range acts {
+		line, _ := json.Marshal(a)
+		lines = append(lines, string(line))
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+func TestReplayOpensOnTheWorldOfTheLastRecordBeforeTheWindow(t *testing.T) {
+	recs := redBeforeTheWindow()
+	from := replayStart.Add(25 * time.Minute)
+	_, w, row := recordedWindow(t, recs, from, replayStart.Add(50*time.Minute))
+	if _, sim := w.simulate(Shape{}, Score{}); *row.WaitingAtOpen != 7 || sim.WaitingAtOpen != 7 {
+		t.Errorf("waiting at the window's start: live %d, simulated %v, want 7 beside #10's conflict", *row.WaitingAtOpen, sim.WaitingAtOpen)
+	}
+	s := runReplay(w)
+	for _, n := range []int{1, 6, 7, 8} {
+		if p := s.prs[n]; p == nil || !p.landed || p.at != 7*time.Minute {
+			t.Errorf("#%d landed %v, want at 7m with the candidate building at the open, as recorded", n, landedAt(p))
+		}
+	}
+	if got, want := openingPlan(t, w, recs, from); !slices.Equal(got, want) || len(want) != 2 {
+		t.Errorf("the first plan on the opening world:\n%v\nthe record's:\n%v", got, want)
+	}
+}
