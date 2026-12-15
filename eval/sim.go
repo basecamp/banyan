@@ -84,8 +84,9 @@ type Shape struct {
 }
 
 // Opening is a recorded world: the trunk, the pull requests queued as recorded, the builds
-// standing, and every answer the git gave its tick, which planned Actions on it. Its times are
-// from From, the replay's zero, and At is the record's own.
+// standing, every answer the git gave its tick, which planned Actions on it, and the plain merge
+// of each member of a standing build. Its times are from From, the replay's zero, and At is the
+// record's own.
 type Opening struct {
 	From    time.Time
 	At      time.Duration
@@ -241,7 +242,7 @@ type Sim struct {
 
 	crashAfterPush bool
 
-	answers map[string]queue.Answer // what the recorded git answered the opening tick, which that tick alone reads
+	answers map[string]queue.Answer // the opening's git answers, which name the commits the record built
 	seeded  bool                    // the opening world is in place
 	excused map[headKey]bool        // heads of a build standing at the opening that the record read failed for no reason the replay knows
 
@@ -390,17 +391,19 @@ func (s *Sim) read(b queue.Build) queue.Build {
 	return b
 }
 
+// Merge merges as the recorded git did where it was asked the same, so a commit the record
+// built keeps its name and history. What the simulated world refuses it refuses first.
 func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
-	if len(s.answers) > 0 {
-		if a, ok := s.answers[fmt.Sprintf("merge %s %d %s %q", parent, pr.Number, pr.Head, note)]; ok {
-			if a.OK {
-				s.made(a.SHA, parent, pr.Head, pr.Number)
-			}
-			return a.SHA, a.OK
-		}
-	}
 	p := s.prs[pr.Number]
-	if p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head) {
+	refused := p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head)
+	a, recorded := s.answers[fmt.Sprintf("merge %s %d %s %q", parent, pr.Number, pr.Head, note)]
+	switch {
+	case recorded && !refused:
+		if a.OK {
+			s.made(a.SHA, parent, pr.Head, pr.Number)
+		}
+		return a.SHA, a.OK
+	case refused:
 		return "", false
 	}
 	return s.commit(parent, pr.Head, note, pr.Number), true
@@ -430,7 +433,7 @@ func (s *Sim) leftWaiting(p *simPR) bool {
 }
 
 func (s *Sim) Mark(parent queue.SHA, note string) queue.SHA {
-	if a, ok := s.answers[fmt.Sprintf("mark %s %q", parent, note)]; ok && len(s.answers) > 0 {
+	if a, ok := s.answers[fmt.Sprintf("mark %s %q", parent, note)]; ok {
 		s.made(a.SHA, parent, "", 0)
 		return a.SHA
 	}
@@ -862,7 +865,6 @@ func (s *Sim) World() queue.World {
 // tick runs the planner until it has nothing more to do, as the executor does, and applies
 // what it asks for. A crash drops the rest of one pass.
 func (s *Sim) tick() {
-	defer func() { s.answers = nil }()
 	for pass := 0; ; pass++ {
 		acts := s.plan(s.World(), s.cfg)
 		if len(acts) == 0 {

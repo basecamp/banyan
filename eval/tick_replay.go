@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -405,7 +406,10 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 // It begins when a record reads it begun, or else when it is answered.
 func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKey]bool) *Opening {
 	r := recs[at]
-	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: r.Commits, Actions: r.Actions}
+	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: maps.Clone(r.Commits), Actions: r.Actions}
+	if o.Answers == nil {
+		o.Answers = map[string]queue.Answer{}
+	}
 	if i := slices.IndexFunc(recs[at:], func(n queue.Recording) bool { return n.World.Now.After(r.World.Now) }); i >= 0 {
 		n := recs[at+i]
 		o.Next = &Tick{At: n.World.Now.Sub(from), Actions: n.Actions}
@@ -443,6 +447,14 @@ func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKe
 		}
 		s.Guilty = slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return broken[headKey{m.Number, m.Head}] })
 		o.Builds = append(o.Builds, s)
+		parent := b.Base
+		for _, m := range b.Chain {
+			key := fmt.Sprintf("merge %s %d %s %q", parent, m.Number, m.Head, "")
+			if _, ok := o.Answers[key]; !ok {
+				o.Answers[key] = queue.Answer{SHA: m.Merge, OK: true}
+			}
+			parent = m.Merge
+		}
 	}
 	return o
 }

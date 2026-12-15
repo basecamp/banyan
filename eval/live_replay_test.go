@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -2184,5 +2185,61 @@ func TestReplayStillBreaksOnAWrongTakeOutOfAHeadNoStandingRedHolds(t *testing.T)
 		return b == brokeMsg(3, "#%d is innocent and was ejected with no flake in play", 2)
 	}) {
 		t.Errorf("broken %v, want #2's take-out to break invariant 3", s.Broken)
+	}
+}
+
+// onAnotherGit is the same records on a git whose commits the replay's simulator never makes.
+func onAnotherGit(t *testing.T, recs []queue.Recording) []queue.Recording {
+	t.Helper()
+	raw, _ := json.Marshal(recs)
+	raw = regexp.MustCompile(`[0-9a-f]{40}`).ReplaceAllFunc(raw, func(sha []byte) []byte {
+		other := slices.Clone(sha)
+		slices.Reverse(other)
+		return other
+	})
+	var other []queue.Recording
+	if err := json.Unmarshal(raw, &other); err != nil {
+		t.Fatal(err)
+	}
+	return other
+}
+
+// rebuiltOnTheTrunk is the planner's own day with whole rechecks: the candidate of #1 and #2
+// fails for no reason of theirs, every recheck passes at 22m, and that tick builds the two again
+// on the unchanged trunk as their second try, with #3 and #4, ready then, stacked on them.
+func rebuiltOnTheTrunk() []queue.Recording {
+	shape := Shape{Build: 10 * time.Minute, Instant: true, Script: []bool{true}}
+	for n := 1; n <= 4; n++ {
+		shape.Queue = append(shape.Queue, Queued{At: max(tick, time.Duration(n/3)*22*time.Minute), Number: n})
+	}
+	return plannedDay(shape, dials(2, 2, false), 60, func(*Sim) {})
+}
+
+// retries is whether each candidate of #1 and #2 a plan pushes is a numbered try.
+func retries(acts []queue.Action) (tries []bool) {
+	for _, a := range acts {
+		if a.Do == "push" && a.Build.Kind == queue.Candidate && len(a.Build.Chain) == 2 {
+			tries = append(tries, a.Build.SHA != a.Build.Chain[1].Merge)
+		}
+	}
+	return tries
+}
+
+func TestReplayNumbersTheRebuildOfAStandingRedBatchAsTheRecordDoes(t *testing.T) {
+	recs := onAnotherGit(t, rebuiltOnTheTrunk())
+	if at := readAt(recs, 22); at == nil || !slices.Equal(retries(at.Actions), []bool{true}) {
+		t.Fatalf("the record does not rebuild #1 and #2 as a numbered try at 22m")
+	}
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(15*time.Minute), replayStart.Add(60*time.Minute))
+	s := NewSim(replayShape(w), w.cfg, 1)
+	var tries []bool
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		acts := queue.Plan(world, c)
+		tries = append(tries, retries(acts)...)
+		return acts
+	}
+	s.Run()
+	if !slices.Equal(tries, []bool{true}) {
+		t.Errorf("the replay's rebuilds of #1 and #2 are numbered tries: %v, want [true] as recorded", tries)
 	}
 }
