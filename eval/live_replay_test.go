@@ -2114,3 +2114,25 @@ func TestReplayDrawsNoRedFromACandidateWhoseRedTheOpeningSupplies(t *testing.T) 
 		t.Errorf("later candidates fail at %v, want 0: the only unblamed candidate's red is the opening's", w.flake)
 	}
 }
+
+func TestReplayLandsNothingTheRecordReadsConflictingWithTheTrunkAfterTheOpeningTickMergedIt(t *testing.T) {
+	one, two := replayPR(1), replayPR(2)
+	building := queue.Build{SHA: "x", Base: "t", Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "x"}}, Pushed: replayStart, Started: replayStart}
+	opening := replayTick(4, one, two)
+	opening.World.Builds = []queue.Build{building}
+	opening.Commits = map[string]queue.Answer{
+		fmt.Sprintf("merge t 1 %s %q", one.Head, ""): {SHA: "x", OK: true},
+		fmt.Sprintf("merge t 2 %s %q", two.Head, ""): {SHA: "y", OK: true},
+	}
+	two.Note = trunkConflict
+	left := replayTick(6, two)
+	left.Commits = map[string]queue.Answer{fmt.Sprintf("merge t 2 %s %q", two.Head, ""): {}}
+	errored := building
+	errored.Verdict = queue.Error
+	left.World.Builds = []queue.Build{errored}
+	_, w, _ := recordedWindow(t, []queue.Recording{opening, left, replayTick(20, two)}, replayStart.Add(5*time.Minute), replayStart.Add(20*time.Minute))
+	s := runReplay(w)
+	if p := s.prs[2]; p.landed {
+		t.Errorf("#2 landed at %v, built after the record read it conflicting with the trunk", p.at)
+	}
+}

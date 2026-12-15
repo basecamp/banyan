@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/basecamp/banyan/internal/queue"
@@ -410,21 +409,6 @@ func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKe
 	if i := slices.IndexFunc(recs[at:], func(n queue.Recording) bool { return n.World.Now.After(r.World.Now) }); i >= 0 {
 		n := recs[at+i]
 		o.Next = &Tick{At: n.World.Now.Sub(from), Actions: n.Actions}
-	}
-	for i, prior := range recs[:at+1] {
-		for _, b := range prior.World.Builds {
-			o.Seen = append(o.Seen, b.SHA)
-		}
-		for _, a := range prior.Actions {
-			if a.Do == "push" && i < at {
-				o.Seen = append(o.Seen, a.Build.SHA)
-			}
-		}
-	}
-	for k, a := range r.Commits {
-		if sha, ok := strings.CutPrefix(k, "seen "); ok && a.Seen {
-			o.Seen = append(o.Seen, sha)
-		}
 	}
 	for _, b := range r.World.Builds {
 		s := Standing{Build: b, Start: never, Answer: b.Verdict, Answered: o.At}

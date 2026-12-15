@@ -93,7 +93,6 @@ type Opening struct {
 	PRs     []queue.PR
 	Builds  []Standing
 	Answers map[string]queue.Answer
-	Seen    []queue.SHA
 	Actions []queue.Action
 	Next    *Tick
 }
@@ -239,7 +238,8 @@ type Sim struct {
 
 	crashAfterPush bool
 
-	answers map[string]queue.Answer // what a recorded git answered, for the commits it was asked about
+	answers map[string]queue.Answer // what the recorded git answered the opening tick, which that tick alone reads
+	stood   map[string]queue.SHA    // the recorded merge of each standing chain's member, by its parent, number and head
 	seeded  bool                    // the opening world is in place
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
@@ -400,6 +400,9 @@ func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool
 	if p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head) {
 		return "", false
 	}
+	if sha, ok := s.stood[fmt.Sprintf("%s %d %s", parent, pr.Number, pr.Head)]; ok && note == "" {
+		return sha, true
+	}
 	return s.commit(parent, pr.Head, note, pr.Number), true
 }
 
@@ -434,21 +437,20 @@ func (s *Sim) Mark(parent queue.SHA, note string) queue.SHA {
 	return s.commit(parent, "", note, 0)
 }
 
-func (s *Sim) Seen(sha queue.SHA) bool { return s.seen[sha] }
+func (s *Sim) Seen(sha queue.SHA) bool {
+	return s.seen[sha] || s.answers["seen "+sha].Seen
+}
 
 // seed puts the opening world in place: its trunk and git, each pull request as recorded, and
 // each build standing in it.
 func (s *Sim) seed() {
 	o := s.shape.Opening
-	s.seeded, s.answers, s.trunk = true, o.Answers, o.Trunk
+	s.seeded, s.answers, s.trunk, s.stood = true, o.Answers, o.Trunk, map[string]queue.SHA{}
 	s.trunkHolds(o.Trunk)
 	for _, pr := range o.PRs {
 		if p := s.prs[pr.Number]; p != nil {
 			p.PR = pr
 		}
-	}
-	for _, sha := range o.Seen {
-		s.seen[sha] = true
 	}
 	for _, b := range o.Builds {
 		s.stand(b)
@@ -467,6 +469,7 @@ func (s *Sim) stand(b Standing) {
 			sha = b.SHA
 		}
 		s.made(sha, parent, m.Head, m.Number)
+		s.stood[fmt.Sprintf("%s %d %s", parent, m.Number, m.Head)] = sha
 		if s.prs[m.Number] == nil {
 			p := &simPR{back: never, gone: true}
 			p.Number, p.Head = m.Number, m.Head
@@ -855,6 +858,7 @@ func (s *Sim) World() queue.World {
 // tick runs the planner until it has nothing more to do, as the executor does, and applies
 // what it asks for. A crash drops the rest of one pass.
 func (s *Sim) tick() {
+	defer func() { s.answers = nil }()
 	for pass := 0; ; pass++ {
 		acts := s.plan(s.World(), s.cfg)
 		if len(acts) == 0 {
