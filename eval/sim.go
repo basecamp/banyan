@@ -467,9 +467,6 @@ func (s *Sim) misread(b queue.Build) []string {
 	for _, m := range b.Chain {
 		names = append(names, m.Merge)
 	}
-	if b.Kind != queue.Candidate && b.Of != "" {
-		names = append(names, b.Of)
-	}
 	for _, sha := range names {
 		if _, ok := s.holds[sha]; !ok {
 			missed = append(missed, fmt.Sprintf("seed: %.12s names %.12s, which the world does not hold", b.SHA, sha))

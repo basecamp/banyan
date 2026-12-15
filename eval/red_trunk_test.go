@@ -847,8 +847,6 @@ func opensAt(recs []queue.Recording, minutes int) time.Duration {
 
 // The red candidate of #3 stands at the opening inside a red trunk the replay plays from there.
 // Its red is marked as the record's own, with no red trunk asked about, and nothing takes #3 out.
-// The day's probe names a candidate that never stands, which no seeded world holds, so it stands
-// here as a probe of nothing.
 func TestReplayTakesOutNoHeadOfAStandingRedPushedInsideARedTrunkThatCrossesTheOpening(t *testing.T) {
 	recs := fixedRedTrunkDay()
 	p := replayPR(3)
@@ -859,9 +857,6 @@ func TestReplayTakesOutNoHeadOfAStandingRedPushedInsideARedTrunkThatCrossesTheOp
 	_, w, _ := recordedWindow(t, recs, replayStart.Add(46*time.Minute), replayStart.Add(100*time.Minute))
 	if len(w.episodes) == 0 || w.episodes[0].At > w.world.At {
 		t.Fatalf("episodes %+v, want the red trunk from the opening at %v", w.episodes, w.world.At)
-	}
-	for i := range w.world.Builds {
-		w.world.Builds[i].Of = ""
 	}
 	s := NewSim(replayShape(w), w.cfg, 1)
 	s.play()

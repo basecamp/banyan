@@ -139,8 +139,6 @@ func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
 	}{
 		{"a retried candidate's plain merge, which no commit of the world is", queue.Build{SHA: "x2", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "x"}}},
 			"seed: x2 names x, which the world does not hold"},
-		{"a probe of a candidate no build stands for", queue.Build{SHA: "p", Kind: queue.Probe, Round: 1, Of: "gone", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 2, Head: two.Head, Merge: "m2"}}},
-			"seed: p names gone, which the world does not hold"},
 		{"a chain whose member merges onto a commit it does not stand on", queue.Build{SHA: "y", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "t"}, {Number: 2, Head: two.Head, Merge: "y"}}},
 			"seed: y reads on t with 1 members, the record's on t with 2"},
 	} {
@@ -150,7 +148,12 @@ func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
 			}
 		})
 	}
-	if s := misseededDay(t, queue.Build{SHA: "z", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "m1"}, {Number: 2, Head: two.Head, Merge: "z"}}}); len(s.Broken) > 0 {
-		t.Errorf("broken %q on a stack the seeded world holds whole", s.Broken)
+	for _, whole := range []queue.Build{
+		{SHA: "z", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "m1"}, {Number: 2, Head: two.Head, Merge: "z"}}},
+		{SHA: "p", Kind: queue.Probe, Round: 1, Of: "gone", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 2, Head: two.Head, Merge: "m2"}}},
+	} {
+		if s := misseededDay(t, whole); len(s.Broken) > 0 {
+			t.Errorf("broken %q on %s, which the seeded world holds whole", s.Broken, whole.SHA)
+		}
 	}
 }
