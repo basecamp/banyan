@@ -137,8 +137,8 @@ func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
 		build queue.Build
 		want  string
 	}{
-		{"a retried candidate's plain merge, which no commit of the world is", queue.Build{SHA: "x2", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "x"}}},
-			"seed: x2 names x, which the world does not hold"},
+		{"a probe whose members name one merge twice", queue.Build{SHA: "p", Kind: queue.Probe, Round: 1, Of: "c", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "a"}, {Number: 2, Head: two.Head, Merge: "a"}}},
+			"seed: p reads on t with 1 members, the record's on t with 2"},
 		{"a chain whose member merges onto a commit it does not stand on", queue.Build{SHA: "y", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "t"}, {Number: 2, Head: two.Head, Merge: "y"}}},
 			"seed: y reads on t with 1 members, the record's on t with 2"},
 	} {
@@ -155,5 +155,51 @@ func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
 		if s := misseededDay(t, whole); len(s.Broken) > 0 {
 			t.Errorf("broken %q on %s, which the seeded world holds whole", s.Broken, whole.SHA)
 		}
+	}
+}
+
+// retriedStanding opens on a retried candidate of #1 and #2: git marked the plain merge of #2 as a
+// new try, so the build's own commit is not its last member's merge. It ends errored, so the
+// planner works on it again.
+func retriedStanding(t *testing.T) *Sim {
+	t.Helper()
+	one, two := replayPR(1), replayPR(2)
+	retried := queue.Build{SHA: "x2", Base: "t", Pushed: replayStart, Started: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "m1"}, {Number: 2, Head: two.Head, Merge: "x"}}}
+	opening, errored := replayTick(4, one, two), replayTick(8, one, two)
+	opening.World.Builds = []queue.Build{retried}
+	retried.Verdict = queue.Error
+	errored.World.Builds = []queue.Build{retried}
+	recs := []queue.Recording{opening, errored, replayTick(40, one, two)}
+	for i := range recs {
+		recs[i].Config = dials(1, 2, false)
+	}
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(5*time.Minute), replayStart.Add(40*time.Minute))
+	return NewSim(replayShape(w), w.cfg, 1)
+}
+
+func TestReplayJudgesADayThatOpensOnAStandingRetriedCandidate(t *testing.T) {
+	s := retriedStanding(t)
+	var pushed []queue.Build
+	plan := s.plan
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		acts := plan(world, c)
+		for _, a := range acts {
+			if a.Do == "push" {
+				pushed = append(pushed, a.Build)
+			}
+		}
+		return acts
+	}
+	s.Run()
+	if len(s.Broken) > 0 {
+		t.Fatalf("broken %q", s.Broken)
+	}
+	for _, b := range pushed {
+		if b.SHA == "" {
+			t.Errorf("a build of %d members pushed with no commit", len(b.Chain))
+		}
+	}
+	if !s.prs[1].landed || !s.prs[2].landed {
+		t.Errorf("#1 landed %v, #2 landed %v", s.prs[1].landed, s.prs[2].landed)
 	}
 }

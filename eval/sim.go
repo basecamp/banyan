@@ -487,6 +487,9 @@ func (s *Sim) stand(b Standing) {
 			sha = b.SHA
 		}
 		s.made(sha, parent, m.Head, m.Number)
+		if sha != m.Merge {
+			s.made(m.Merge, parent, m.Head, m.Number)
+		}
 		if s.above[m.Head] == nil {
 			s.above[m.Head] = map[queue.SHA]bool{}
 		}
