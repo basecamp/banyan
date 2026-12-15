@@ -2146,3 +2146,43 @@ func TestReplayOrdersAStandingRedWithNoRecordedStartByWhenItWasFirstReadRed(t *t
 		t.Fatalf("broken %v, ejected %v, want #3 ejected on a fair test", s.Broken, s.Ejected)
 	}
 }
+
+// stackedPassPastTheTimeout is the planner's own day with probes. The candidate of #1 fails for
+// no reason of its own, the first round fails #1 again and the trunk passes the second. The third
+// round on #1 fails at 93m, while the candidate of #1 and #2 stacked on it passes at 92m30s, half
+// a minute past the timeout between two ticks, so the tick at 94m reads both and lands the two.
+func stackedPassPastTheTimeout() []queue.Recording {
+	shape := Shape{Build: 10 * time.Minute, Probe: 4 * time.Minute, Instant: true, Script: []bool{true, false, true, false, true}}
+	shape.Takes = []time.Duration{10 * time.Minute, 90*time.Minute + 30*time.Second, 4 * time.Minute, 4 * time.Minute, 81 * time.Minute}
+	for n := 1; n <= 2; n++ {
+		shape.Queue = append(shape.Queue, Queued{At: tick, Number: n})
+	}
+	return plannedDay(shape, dials(2, 1, true), 120, func(*Sim) {})
+}
+
+// excusedTakeOut opens a replay between the two ticks, where the stacked candidate is already
+// late, so the supplied third failure takes #1 out.
+func excusedTakeOut(t *testing.T) *Sim {
+	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
+	s := runReplay(w)
+	if s.Ejected["culprit"] != 1 || s.Wrong != 1 {
+		t.Fatalf("ejected %v, %d wrongly, want #1 taken out on the failures the opening supplies", s.Ejected, s.Wrong)
+	}
+	return s
+}
+
+func TestReplayBreaksNoInvariantOnATakeOutOfAHeadAStandingUnexplainedRedHolds(t *testing.T) {
+	if s := excusedTakeOut(t); len(s.Broken) > 0 {
+		t.Errorf("broken %v, want none: #1's failures are the record's, not drawn", s.Broken)
+	}
+}
+
+func TestReplayStillBreaksOnAWrongTakeOutOfAHeadNoStandingRedHolds(t *testing.T) {
+	s := excusedTakeOut(t)
+	s.eject(queue.Action{Do: "eject", PR: 2, Cause: "culprit"})
+	if !slices.ContainsFunc(s.Broken, func(b string) bool {
+		return b == brokeMsg(3, "#%d is innocent and was ejected with no flake in play", 2)
+	}) {
+		t.Errorf("broken %v, want #2's take-out to break invariant 3", s.Broken)
+	}
+}

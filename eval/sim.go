@@ -243,6 +243,7 @@ type Sim struct {
 
 	answers map[string]queue.Answer // what the recorded git answered the opening tick, which that tick alone reads
 	seeded  bool                    // the opening world is in place
+	excused map[headKey]bool        // heads of a build standing at the opening that the record read failed for no reason the replay knows
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
 	readiness bool
@@ -444,7 +445,7 @@ func (s *Sim) Seen(sha queue.SHA) bool {
 // each build standing in it.
 func (s *Sim) seed() {
 	o := s.shape.Opening
-	s.seeded, s.answers, s.trunk = true, o.Answers, o.Trunk
+	s.seeded, s.answers, s.trunk, s.excused = true, o.Answers, o.Trunk, map[headKey]bool{}
 	s.trunkHolds(o.Trunk)
 	for _, pr := range o.PRs {
 		if p := s.prs[pr.Number]; p != nil {
@@ -488,6 +489,11 @@ func (s *Sim) stand(b Standing) {
 		}
 		sb.errored = fate < s.shape.Errored
 		sb.flake = !sb.errored && fate < s.shape.Errored+flake
+	}
+	if b.Answer == queue.Failure && !b.Guilty && !s.red(b.SHA, s.holds[b.SHA], max(b.Start, s.shape.Opening.At)) {
+		for _, m := range b.Chain {
+			s.excused[headKey{m.Number, m.Head}] = true
+		}
 	}
 	s.builds[b.SHA], s.seen[b.SHA] = sb, true
 }
@@ -1038,7 +1044,7 @@ func (s *Sim) eject(a queue.Action) {
 	s.Ejected[a.Cause]++
 	s.Left[a.PR] = a.Cause
 	culprit := a.Cause == "culprit" && s.culprit(p)
-	s.Broken = append(s.Broken, checkEject(a, culprit, s.flakes(), s.checkedBuild)...)
+	s.Broken = append(s.Broken, checkEject(a, culprit, s.flakes() || s.excused[headKey{a.PR, p.Head}], s.checkedBuild)...)
 	if a.Cause != "culprit" {
 		return
 	}

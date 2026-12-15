@@ -844,3 +844,21 @@ func opensAt(recs []queue.Recording, minutes int) time.Duration {
 	}
 	return opens.Sub(from)
 }
+
+func TestReplayExcusesNoHeadOfAStandingRedPushedInsideARedTrunkThatCrossesTheOpening(t *testing.T) {
+	recs := fixedRedTrunkDay()
+	p := replayPR(3)
+	failed := queue.Build{SHA: "c3", Base: "T", Pushed: replayStart.Add(36 * time.Minute), Started: replayStart.Add(36 * time.Minute), Chain: []queue.Member{{Number: 3, Head: p.Head, Merge: "c3"}}}
+	recs[5].Actions = append(recs[5].Actions, queue.Action{Do: "push", Build: failed})
+	failed.Verdict = queue.Failure
+	recs[6].World.Builds = append(recs[6].World.Builds, failed)
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(46*time.Minute), replayStart.Add(100*time.Minute))
+	if len(w.episodes) == 0 || w.episodes[0].At > w.world.At {
+		t.Fatalf("episodes %+v, want the red trunk from the opening at %v", w.episodes, w.world.At)
+	}
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	if s.excused[headKey{3, p.Head}] {
+		t.Error("#3's head is excused, though its red candidate stood inside the red trunk the replay plays from the opening")
+	}
+}
