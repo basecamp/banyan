@@ -649,9 +649,11 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		if o := w.world; o != nil {
 			s := NewSim(shape, w.cfg, 0)
 			s.play()
-			comparison.OpeningPlan = differences(o.Actions, queue.Plan(s.World(), s.cfg))
-			if o.Next != nil {
-				comparison.NextPlan = differences(o.Next.Actions, s.planAt(o.Next.At))
+			if len(s.Broken) == 0 {
+				comparison.OpeningPlan = differences(o.Actions, queue.Plan(s.World(), s.cfg))
+				if o.Next != nil {
+					comparison.NextPlan = differences(o.Next.Actions, s.planAt(o.Next.At))
+				}
 			}
 		}
 		if len(waits) > 0 {

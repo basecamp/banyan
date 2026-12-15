@@ -119,15 +119,21 @@ func TestReplayRefusesAPairItsPairsClashThatNoStandingChainMergedInThatOrder(t *
 
 // misseededDay opens on a build whose commits the seeded world cannot hold as the record gives
 // them.
-func misseededDay(t *testing.T, standing queue.Build) *Sim {
+func misseededDay(t *testing.T, standing ...queue.Build) *Sim {
 	t.Helper()
-	one, two := replayPR(1), replayPR(2)
-	opening := replayTick(4, one, two)
-	opening.World.Builds = []queue.Build{standing}
-	_, w, _ := recordedWindow(t, []queue.Recording{opening, replayTick(40, one, two)}, replayStart.Add(5*time.Minute), replayStart.Add(40*time.Minute))
+	w := misseededWindow(t, standing...)
 	s := NewSim(replayShape(w), w.cfg, 1)
 	s.play()
 	return s
+}
+
+func misseededWindow(t *testing.T, standing ...queue.Build) window {
+	t.Helper()
+	one, two := replayPR(1), replayPR(2)
+	opening := replayTick(4, one, two)
+	opening.World.Builds = standing
+	_, w, _ := recordedWindow(t, []queue.Recording{opening, replayTick(40, one, two)}, replayStart.Add(5*time.Minute), replayStart.Add(40*time.Minute))
+	return w
 }
 
 func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
@@ -155,6 +161,29 @@ func TestReplayJudgesNoDayWhoseSeededWorldMisreadsAStandingBuild(t *testing.T) {
 		if s := misseededDay(t, whole); len(s.Broken) > 0 {
 			t.Errorf("broken %q on %s, which the seeded world holds whole", s.Broken, whole.SHA)
 		}
+	}
+}
+
+// A candidate recorded with no members, whose commit another standing chain names as a member's
+// merge, is a record git cannot have made. The seeded world says so and plans nothing on it.
+func TestReplayPlansNothingOnAnOpeningItMisreads(t *testing.T) {
+	one, two := replayPR(1), replayPR(2)
+	bare := queue.Build{SHA: "a", Base: "t", Pushed: replayStart}
+	stack := queue.Build{SHA: "b", Base: "t", Pushed: replayStart, Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "a"}, {Number: 2, Head: two.Head, Merge: "b"}}}
+	w := misseededWindow(t, bare, stack)
+	s, planned := NewSim(replayShape(w), w.cfg, 1), 0
+	plan := s.plan
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		planned++
+		return plan(world, c)
+	}
+	s.Run()
+	if want := "seed: a reads on t with 1 members, the record's on t with 0"; !slices.Contains(s.Broken, want) || planned > 0 {
+		t.Errorf("broken %q after %d plans, want %q and no plan", s.Broken, planned, want)
+	}
+	_, row := w.simulate(Shape{}, Score{})
+	if row.simulatedMeasures == nil || row.InvariantFailures == 0 || row.OpeningPlan != nil || row.NextPlan != nil {
+		t.Errorf("the row of a misread opening: %+v, want its failures counted and no plan compared", row.simulatedMeasures)
 	}
 }
 

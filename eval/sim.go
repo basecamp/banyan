@@ -385,7 +385,7 @@ func (s *Sim) read(b queue.Build) queue.Build {
 	for ; !s.trunks[at] && s.merges[at].Number > 0; at = s.under[at] {
 		chain = append([]queue.Member{s.merges[at]}, chain...)
 	}
-	if n := len(chain); n > 0 && b.Kind == queue.Candidate {
+	if n := len(chain); n > 0 && len(b.Chain) > 0 && b.Kind == queue.Candidate {
 		chain[n-1].Merge = b.Chain[len(b.Chain)-1].Merge
 	}
 	b.Base, b.Chain = at, chain
@@ -454,23 +454,12 @@ func (s *Sim) seed() {
 }
 
 // misread is how the seeded world fails a build standing in the opening: git built its chain,
-// so it reads back with the base and chain the record gives it, and every commit it names is one
-// the world holds.
+// so it reads back with the base and chain the record gives it.
 func (s *Sim) misread(b queue.Build) []string {
-	var missed []string
 	if r := s.read(b); r.Base != b.Base || !slices.Equal(r.Chain, b.Chain) {
-		missed = append(missed, fmt.Sprintf("seed: %.12s reads on %.12s with %d members, the record's on %.12s with %d", b.SHA, r.Base, len(r.Chain), b.Base, len(b.Chain)))
+		return []string{fmt.Sprintf("seed: %.12s reads on %.12s with %d members, the record's on %.12s with %d", b.SHA, r.Base, len(r.Chain), b.Base, len(b.Chain))}
 	}
-	names := []queue.SHA{b.SHA, b.Base}
-	for _, m := range b.Chain {
-		names = append(names, m.Merge)
-	}
-	for _, sha := range names {
-		if _, ok := s.holds[sha]; !ok {
-			missed = append(missed, fmt.Sprintf("seed: %.12s names %.12s, which the world does not hold", b.SHA, sha))
-		}
-	}
-	return missed
+	return nil
 }
 
 // stand enters a build of the opening world with its commits. Where the records never read it
@@ -1120,7 +1109,9 @@ func (s *Sim) Run() {
 			if s.now >= 0 {
 				s.open()
 			}
-			s.tick()
+			if len(s.Broken) == 0 {
+				s.tick()
+			}
 		}
 		for len(s.Broken) == 0 {
 			next := s.nextStep()
