@@ -201,8 +201,9 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		}
 		pairs := pairsIn(clashing)
 		w.clashing, w.clashingPairs, answered = clashing, &pairs, ok
-		for _, p := range recs[windowIndex].World.PRs {
-			if heldBehind(recs[windowIndex], p) {
+		opening := recs[windowIndex].World.PRs
+		for _, p := range opening {
+			if heldBehind(recs[windowIndex], p) && !slices.ContainsFunc(opening, func(o queue.PR) bool { return clashing[p.Head][o.Head] }) {
 				delete(answered, p.Head)
 			}
 		}

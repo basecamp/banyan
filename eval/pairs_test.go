@@ -459,12 +459,12 @@ func TestReplayPairsLeaveNoLiveLanderOutOfBothCounts(t *testing.T) {
 	}
 }
 
-func TestReplayPairsKeepMainsHoldOnAHeadHeldAtTheOpening(t *testing.T) {
+func TestReplayPairsKeepMainsHoldOnAHeadHeldAtTheOpeningWithNoClashOfItsQueued(t *testing.T) {
 	g := newPairRepo(t)
 	h := g.heads()
 	r2 := g.commit(map[string]string{"y": "R\n"}, "R")
 	a, b, q, r := pairPR(1, h.a, -600), pairPR(2, h.b, -599), pairPR(3, h.q, -598), pairPR(5, r2, -597)
-	opening, start, later, again := replayTick(-10, a, b, q, r), replayTick(0, a, b, q, r), replayTick(1, a, b, q, r), replayTick(20, a, b, q, r)
+	opening, start, later, again := replayTick(-10, a, b, q, r), replayTick(0, b, q, r), replayTick(1, a, b, q, r), replayTick(20, a, b, q, r)
 	failsOnto(&opening, q, a)
 	failsOnto(&start, q, a)
 	failsOnto(&later, r, b)
@@ -548,5 +548,24 @@ func TestReplayPairsAreNotAskedWhereNoShapeReplaysTheWindow(t *testing.T) {
 	}
 	if w.clashing != nil || w.clashingPairs != nil || heldActs(w, q.Number) != 1 || w.ignoredHolds != 1 {
 		t.Fatalf("a row with no replay asked git: clashing %v, pairs %v, %d hold acts, %d unattributed", w.clashing, w.clashingPairs, heldActs(w, q.Number), w.ignoredHolds)
+	}
+}
+
+func TestReplayPairsAnswerAHeadHeldAtTheOpeningFromGitWhereItsClashIsQueued(t *testing.T) {
+	g := newPairRepo(t)
+	h := g.heads()
+	a, q := pairPR(1, h.a, -600), pairPR(3, h.q, -598)
+	before, start := replayTick(-5, a, q), replayTick(0, a, q)
+	failsOnto(&before, q, a)
+	failsOnto(&start, q, a)
+	recs := []queue.Recording{replayTick(-10, a, q), before, start, replayTick(10, a, q)}
+	_, w, _ := pairWindow(t, recs, 60, g.dir)
+	_, recorded, _ := pairWindow(t, recs, 60, "")
+	if heldActs(recorded, q.Number) != 1 || heldActs(w, q.Number) != 0 || w.ignoredHolds != 0 {
+		t.Fatalf("Q's hold acts %d, recorded %d, unattributed holds %d", heldActs(w, q.Number), heldActs(recorded, q.Number), w.ignoredHolds)
+	}
+	s := pairSim(w, 0)
+	if !merges(s, s.trunk, q.Number) || merges(s, onto(t, s, s.trunk, a.Number), q.Number) {
+		t.Error("Q, held at the opening behind A that git says it clashes with, was not refused onto A alone")
 	}
 }
