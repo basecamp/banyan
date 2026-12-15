@@ -397,7 +397,7 @@ func TestReplayEndsARedTrunkNoFixEndsWhereTheTrunkLeavesIt(t *testing.T) {
 
 // The simulated half of redTrunkDay's row with its second probe read green, by the replay before
 // it played a red trunk.
-const clearedRedTrunkSimulated = `{"over_live":{"landed":1,"wait_p50":-0.42857142857142855,"wait_p90":-0.14285714285714285,"builds_per_landing":-0.3333333333333333},"simulated":{"landed":4,"wait_p50":2,"wait_p90":3,"builds_per_landing":1,"unblamed_red_candidates":0,"candidates_without_a_culprit":2,"culprits_unattributed":0,"unejected_guilty_heads":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"excused_take_outs":0,"waiting_at_open":4,"opening_plan":{"actions":1,"missing":{},"extra":{"note":4}},"next_plan":{"actions":1,"missing":{},"extra":{}},"settings_in_window":1,"acts":{"checks":0,"conflict":0,"ejected":0,"head":0,"hold":0,"label":0,"settings":0,"unlabel":0,"wait":0},"unattributed_holds":0,"wait_p50_minutes":40,"wait_p90_minutes":60,"whole_builds":4,"probes":0,"red_builds":0,"queue_added_p50_minutes":20,"queue_added_p90_minutes":50,"queue_added_over_30":1.18,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0,"landed_on_builds_standing_at_open":0}}`
+const clearedRedTrunkSimulated = `{"over_live":{"landed":1,"wait_p50":-0.42857142857142855,"wait_p90":-0.14285714285714285,"builds_per_landing":-0.3333333333333333},"simulated":{"landed":4,"wait_p50":2,"wait_p90":3,"builds_per_landing":1,"unblamed_red_candidates":0,"candidates_without_a_culprit":2,"culprits_unattributed":0,"unejected_guilty_heads":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":4,"opening_plan":{"actions":1,"missing":{},"extra":{"note":4}},"next_plan":{"actions":1,"missing":{},"extra":{}},"settings_in_window":1,"acts":{"checks":0,"conflict":0,"ejected":0,"head":0,"hold":0,"label":0,"settings":0,"unlabel":0,"wait":0},"unattributed_holds":0,"wait_p50_minutes":40,"wait_p90_minutes":60,"whole_builds":4,"probes":0,"red_builds":0,"queue_added_p50_minutes":20,"queue_added_p90_minutes":50,"queue_added_over_30":1.18,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0,"landed_on_builds_standing_at_open":0}}`
 
 func TestReplayLeavesTheSimulatedHalfOfADayWithNoRedTrunkAsItWas(t *testing.T) {
 	recs := redTrunkDay()
@@ -846,7 +846,7 @@ func opensAt(recs []queue.Recording, minutes int) time.Duration {
 }
 
 // The red candidate of #3 stands at the opening inside a red trunk the replay plays from there.
-// Its red is marked as the record's own, with no red trunk asked about, and nothing takes #3 out.
+// Nothing takes #3 out, and it lands.
 func TestReplayTakesOutNoHeadOfAStandingRedPushedInsideARedTrunkThatCrossesTheOpening(t *testing.T) {
 	recs := fixedRedTrunkDay()
 	p := replayPR(3)
@@ -858,12 +858,7 @@ func TestReplayTakesOutNoHeadOfAStandingRedPushedInsideARedTrunkThatCrossesTheOp
 	if len(w.episodes) == 0 || w.episodes[0].At > w.world.At {
 		t.Fatalf("episodes %+v, want the red trunk from the opening at %v", w.episodes, w.world.At)
 	}
-	s := NewSim(replayShape(w), w.cfg, 1)
-	s.play()
-	if b := s.builds["c3"]; b == nil || !b.unexplained {
-		t.Fatalf("#3's standing red is not marked as one the record read failed for no known reason")
-	}
-	s.Run()
+	s := runReplay(w)
 	if len(s.Broken) > 0 || s.Left[3] != "" || !s.prs[3].landed {
 		t.Errorf("broken %v, #3 left %q, landed %v; want nothing broken and #3 landed", s.Broken, s.Left[3], s.prs[3].landed)
 	}

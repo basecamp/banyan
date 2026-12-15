@@ -1790,7 +1790,7 @@ func cleanDay() []queue.Recording {
 
 // The simulated half of cleanDay's row as the replay before it held guilty a head that left
 // unejected, which had no count of those heads.
-const cleanDaySimulated = `{"over_live":{"landed":0,"wait_p50":0,"wait_p90":0.1111111111111111,"builds_per_landing":0.13100000000000006},"simulated":{"landed":8,"wait_p50":1.4,"wait_p90":2,"builds_per_landing":0.706875,"unblamed_red_candidates":0,"candidates_without_a_culprit":5,"culprits_unattributed":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"excused_take_outs":0,"waiting_at_open":0,"settings_in_window":1,"acts":{"checks":8,"conflict":0,"ejected":0,"head":8,"hold":8,"label":8,"settings":1,"unlabel":0,"wait":8},"unattributed_holds":0,"wait_p50_minutes":14,"wait_p90_minutes":20,"whole_builds":5.655,"probes":0,"red_builds":0,"queue_added_p50_minutes":4,"queue_added_p90_minutes":8,"queue_added_over_30":0,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0,"landed_on_builds_standing_at_open":0}}`
+const cleanDaySimulated = `{"over_live":{"landed":0,"wait_p50":0,"wait_p90":0.1111111111111111,"builds_per_landing":0.13100000000000006},"simulated":{"landed":8,"wait_p50":1.4,"wait_p90":2,"builds_per_landing":0.706875,"unblamed_red_candidates":0,"candidates_without_a_culprit":5,"culprits_unattributed":0,"departures_after_an_unconfirmed_plan":0,"invariant_failures":0,"waiting_at_open":0,"settings_in_window":1,"acts":{"checks":8,"conflict":0,"ejected":0,"head":8,"hold":8,"label":8,"settings":1,"unlabel":0,"wait":8},"unattributed_holds":0,"wait_p50_minutes":14,"wait_p90_minutes":20,"whole_builds":5.655,"probes":0,"red_builds":0,"queue_added_p50_minutes":4,"queue_added_p90_minutes":8,"queue_added_over_30":0,"red_candidates":0,"red_pull_requests":0,"ejected_as_cause":0,"left_waiting":0,"landed_on_builds_standing_at_open":0}}`
 
 func TestReplayLeavesTheSimulatedHalfOfACleanDayAsItWas(t *testing.T) {
 	out, err := captureLiveRun(t, writeLive(t, cleanDay()), "hey2", replayStart.Format(time.RFC3339), replayStart.Add(160*time.Minute).Format(time.RFC3339), true)
@@ -2161,90 +2161,21 @@ func stackedPassPastTheTimeout() []queue.Recording {
 	return plannedDay(shape, dials(2, 1, true), 120, func(*Sim) {})
 }
 
-// excusedTakeOut opens a replay between the two ticks, where the stacked candidate is already
-// late, so the supplied third failure takes #1 out.
-func excusedTakeOut(t *testing.T) *Sim {
+// A red the opening supplies with no guilty head fails in every seed, whatever the rates drawn.
+// Opened between the two ticks, where the stacked candidate is already late, the supplied third
+// failure takes #1 out with no flake in play, and the day is not judged.
+func TestReplayJudgesNoDayWhoseSuppliedRedsTakeOutAnInnocentWithNoFlakeDrawn(t *testing.T) {
 	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
 	s := runReplay(w)
 	if s.Ejected["culprit"] != 1 || s.Wrong != 1 {
 		t.Fatalf("ejected %v, %d wrongly, want #1 taken out on the failures the opening supplies", s.Ejected, s.Wrong)
 	}
-	return s
-}
-
-func TestReplayBreaksNoInvariantOnATakeOutThatCitesAStandingUnexplainedRed(t *testing.T) {
-	if s := excusedTakeOut(t); len(s.Broken) > 0 {
-		t.Errorf("broken %v, want none: #1's failures are the record's, not drawn", s.Broken)
-	}
-}
-
-func TestReplayStillBreaksOnAWrongTakeOutThatCitesNoStandingUnexplainedRed(t *testing.T) {
-	s := excusedTakeOut(t)
-	s.eject(queue.Action{Do: "eject", PR: 2, Cause: "culprit"})
-	if !slices.ContainsFunc(s.Broken, func(b string) bool {
-		return b == brokeMsg(3, "#%d is innocent and was ejected with no flake in play", 2)
-	}) {
-		t.Errorf("broken %v, want #2's take-out to break invariant 3", s.Broken)
-	}
-}
-
-func TestReplayBreaksOnAWrongTakeOutOfAHeadAStandingUnexplainedRedHeldOnEvidenceTheReplayMade(t *testing.T) {
-	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
-	s := NewSim(replayShape(w), w.cfg, 1)
-	var made []queue.SHA
-	plan := s.plan
-	s.plan = func(world queue.World, c queue.Config) []queue.Action {
-		acts := plan(world, c)
-		for _, a := range acts {
-			if a.Do == "push" {
-				made = append(made, a.Build.SHA)
-			}
-		}
-		return acts
-	}
-	s.Run()
-	if len(s.Broken) > 0 || len(made) == 0 || s.Left[1] != "culprit" {
-		t.Fatalf("broken %v, %d builds made, #1 left %q; want #1 taken out on the opening's failures and builds made after", s.Broken, len(made), s.Left[1])
-	}
-	s.eject(queue.Action{Do: "eject", PR: 1, Cause: "culprit", Evidence: []queue.SHA{made[0], made[len(made)-1], made[len(made)-1]}})
 	if !slices.Contains(s.Broken, brokeMsg(3, "#%d is innocent and was ejected with no flake in play", 1)) {
-		t.Errorf("broken %v, want #1's second take-out, on builds the replay made, to break invariant 3", s.Broken)
+		t.Errorf("broken %v, want #1's take-out to break invariant 3", s.Broken)
 	}
-}
-
-func TestReplayRowCountsTheTakeOutsExcusedByAStandingUnexplainedRed(t *testing.T) {
-	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
 	_, sim := w.simulate(Shape{}, Score{})
-	raw, _ := json.Marshal(sim)
-	var row struct {
-		Excused  *float64 `json:"excused_take_outs"`
-		Failures int      `json:"invariant_failures"`
-	}
-	if err := json.Unmarshal(raw, &row); err != nil {
-		t.Fatal(err)
-	}
-	if row.Excused == nil || *row.Excused <= 0 || row.Failures != 0 {
-		t.Errorf("excused take-outs %v, invariant failures %d; want #1's take-outs on the opening's failures counted and nothing broken", row.Excused, row.Failures)
-	}
-}
-
-func TestReplayCountsATakeOutExcusedBeforeTheWindowAsItCountsItsInvariants(t *testing.T) {
-	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
-	s := NewSim(replayShape(w), w.cfg, 1)
-	s.play()
-	var marked []queue.SHA
-	for _, sha := range s.shas() {
-		if s.builds[sha].unexplained {
-			marked = append(marked, sha)
-		}
-	}
-	if s.now >= 0 || len(marked) == 0 {
-		t.Fatalf("at %v, %d standing reds marked; want the opening before the window with one", s.now, len(marked))
-	}
-	s.eject(queue.Action{Do: "eject", PR: 2, Cause: "culprit", Evidence: []queue.SHA{marked[0], marked[0], marked[0]}})
-	s.step(0)
-	if s.Excused != 1 {
-		t.Errorf("excused take-outs %d after the window opened, want the one before it kept", s.Excused)
+	if sim.simulatedMeasures == nil || sim.InvariantFailures == 0 {
+		t.Errorf("the row counts no invariant failure, so the nightly comparison would judge the day")
 	}
 }
 

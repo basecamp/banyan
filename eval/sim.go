@@ -206,16 +206,15 @@ type simPR struct {
 
 type simBuild struct {
 	queue.Build
-	start, end  time.Duration
-	lost        bool
-	flake       bool
-	errored     bool
-	guilty      bool          // its tree, at the heads it was pushed with, fails for a pull request's own reason
-	answer      queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
-	jobs        []string      // the contexts the record read failed with that verdict
-	unstarted   bool          // standing answered with no start recorded: its start orders it as evidence only
-	stood       bool          // standing at the opening, so none of its time is in Minutes
-	unexplained bool          // standing, and the record read it failed with no guilty head in it
+	start, end time.Duration
+	lost       bool
+	flake      bool
+	errored    bool
+	guilty     bool          // its tree, at the heads it was pushed with, fails for a pull request's own reason
+	answer     queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
+	jobs       []string      // the contexts the record read failed with that verdict
+	unstarted  bool          // standing answered with no start recorded: its start orders it as evidence only
+	stood      bool          // standing at the opening, so none of its time is in Minutes
 }
 
 // Sim is one simulated world: the repository, its CI and the hidden facts that decide
@@ -253,7 +252,6 @@ type Sim struct {
 
 	Trace   io.Writer
 	Broken  []string       // invariants broken, each with what happened
-	Excused int            // innocent take-outs citing as a failure a standing build the record read failed for no known reason
 	Stopped time.Duration  // when a queue that did not keep up was stopped
 	Left    map[int]string // the cause each ejected pull request last left for
 	Minutes float64        // the time its builds took, each to its end
@@ -517,7 +515,6 @@ func (s *Sim) stand(b Standing) {
 		sb.errored = fate < s.shape.Errored
 		sb.flake = !sb.errored && fate < s.shape.Errored+flake
 	}
-	sb.unexplained = b.Answer == queue.Failure && !b.Guilty
 	s.builds[b.SHA], s.seen[b.SHA] = sb, true
 }
 
@@ -1066,11 +1063,7 @@ func (s *Sim) eject(a queue.Action) {
 	s.Ejected[a.Cause]++
 	s.Left[a.PR] = a.Cause
 	culprit := a.Cause == "culprit" && s.culprit(p)
-	excused := s.unexplained(a)
-	if excused && a.Cause == "culprit" && !culprit {
-		s.Excused++
-	}
-	s.Broken = append(s.Broken, checkEject(a, culprit, s.flakes() || excused, s.checkedBuild)...)
+	s.Broken = append(s.Broken, checkEject(a, culprit, s.flakes(), s.checkedBuild)...)
 	if a.Cause != "culprit" {
 		return
 	}
@@ -1082,12 +1075,6 @@ func (s *Sim) eject(a queue.Action) {
 	}
 	s.Wrong++
 	p.back = s.now + 10*time.Minute
-}
-
-// unexplained says a take-out cites as a failure a standing build the record read failed with no
-// guilty head in it, whose red may be a flake the replay did not draw.
-func (s *Sim) unexplained(a queue.Action) bool {
-	return len(a.Evidence) > 1 && slices.ContainsFunc(a.Evidence[1:], func(sha queue.SHA) bool { return s.builds[sha] != nil && s.builds[sha].unexplained })
 }
 
 func (s *Sim) land(a queue.Action) {
