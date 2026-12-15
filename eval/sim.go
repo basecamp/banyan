@@ -103,7 +103,8 @@ type Tick struct {
 	Actions []queue.Action
 }
 
-// planAt runs the replay to at and gives the first plan it makes there, nil where it makes none.
+// planAt plans the replay's tick, then steps straight to at, as a record with no tick between
+// them does, and gives the first plan it makes there, nil where it makes none.
 func (s *Sim) planAt(at time.Duration) []queue.Action {
 	var first []queue.Action
 	planned, plan := false, s.plan
@@ -115,8 +116,8 @@ func (s *Sim) planAt(at time.Duration) []queue.Action {
 		return acts
 	}
 	s.tick()
-	for len(s.Broken) == 0 && !planned && s.now < at {
-		s.step(min(s.nextStep(), at))
+	if len(s.Broken) == 0 {
+		s.step(at)
 	}
 	return first
 }

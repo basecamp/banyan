@@ -145,25 +145,35 @@ func differences(recorded, planned []queue.Action) *planDifference {
 	d := &planDifference{Actions: len(recorded), Missing: map[string]int{}, Extra: map[string]int{}}
 	left := map[string]int{}
 	for _, a := range recorded {
-		line, _ := json.Marshal(a)
-		left[string(line)]++
+		left[compared(a)]++
 	}
 	for _, a := range planned {
-		line, _ := json.Marshal(a)
-		if left[string(line)] > 0 {
-			left[string(line)]--
+		if line := compared(a); left[line] > 0 {
+			left[line]--
 		} else {
 			d.Extra[a.Do]++
 		}
 	}
 	for _, a := range recorded {
-		line, _ := json.Marshal(a)
-		if left[string(line)] > 0 {
-			left[string(line)]--
+		if line := compared(a); left[line] > 0 {
+			left[line]--
 			d.Missing[a.Do]++
 		}
 	}
 	return d
+}
+
+// compared is an action as differences reads it: a push by its base and its members' numbers
+// and heads, since the replay composes merge commits of its own.
+func compared(a queue.Action) string {
+	if a.Do == "push" {
+		a.Build.SHA, a.Build.Chain = "", slices.Clone(a.Build.Chain)
+		for i := range a.Build.Chain {
+			a.Build.Chain[i].Merge = ""
+		}
+	}
+	line, _ := json.Marshal(a)
+	return string(line)
 }
 
 type liveMeasures struct {
