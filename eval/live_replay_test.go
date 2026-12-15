@@ -2104,3 +2104,13 @@ func TestReplayOpensOnTheWorldOfTheLastRecordBeforeTheWindow(t *testing.T) {
 		t.Errorf("the first plan on the opening world:\n%v\nthe record's:\n%v", got, want)
 	}
 }
+
+func TestReplayDrawsNoRedFromACandidateWhoseRedTheOpeningSupplies(t *testing.T) {
+	_, w, row := recordedWindow(t, redBeforeTheWindow(), replayStart.Add(5*time.Minute), replayStart.Add(20*time.Minute))
+	if row.RedCandidates != 1 || w.unblamedRedCandidates != 1 || w.candidatesWithoutCulprit != 1 {
+		t.Fatalf("live red candidates %d, unblamed %d of %d, want the one standing at the open", row.RedCandidates, w.unblamedRedCandidates, w.candidatesWithoutCulprit)
+	}
+	if w.flake != 0 {
+		t.Errorf("later candidates fail at %v, want 0: the only unblamed candidate's red is the opening's", w.flake)
+	}
+}

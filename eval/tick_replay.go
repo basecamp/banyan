@@ -90,6 +90,10 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		}
 	}
 	opens := min(recs[windowIndex].World.Now.Sub(start), 0)
+	w.world = nil
+	if !recs[windowIndex].World.Now.After(start) {
+		w.world = openingOn(recs, windowIndex, start, broken)
+	}
 	w.episodes, w.unplayed, w.unplayedFor = nil, 0, 0
 	for _, span := range spans {
 		at, until := max(span.from.Sub(start), opens), span.until.Sub(start)
@@ -123,6 +127,13 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 			w.times = append(w.times, b.took)
 		}
 	}
+	supplied := map[queue.SHA]bool{}
+	if w.world != nil {
+		for _, b := range w.world.Builds {
+			supplied[b.SHA] = b.Answer != queue.Pending
+		}
+	}
+	drawn, drawnRed := 0, 0
 	for sha, b := range candidates {
 		if theirs[sha] {
 			continue
@@ -134,15 +145,23 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		for _, m := range b.Chain {
 			blamed = blamed || broken[headKey{m.Number, m.Head}]
 		}
-		if !blamed {
-			w.candidatesWithoutCulprit++
-			if b.Verdict == queue.Failure {
-				w.unblamedRedCandidates++
+		if blamed {
+			continue
+		}
+		red := b.Verdict == queue.Failure
+		w.candidatesWithoutCulprit++
+		if red {
+			w.unblamedRedCandidates++
+		}
+		if !supplied[sha] {
+			drawn++
+			if red {
+				drawnRed++
 			}
 		}
 	}
-	if w.candidatesWithoutCulprit > 0 {
-		w.flake = float64(w.unblamedRedCandidates) / float64(w.candidatesWithoutCulprit)
+	if drawn > 0 {
+		w.flake = float64(drawnRed) / float64(drawn)
 	}
 	answered := map[queue.SHA]bool{}
 	if clone != "" {
@@ -316,10 +335,6 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 		if i == windowIndex && !r.World.Now.After(start) {
 			w.seeding = len(w.acts)
 		}
-	}
-	w.world = nil
-	if !recs[windowIndex].World.Now.After(start) {
-		w.world = openingOn(recs, windowIndex, start, broken)
 	}
 	for k := range left {
 		if slices.ContainsFunc(w.acts, func(a Act) bool { return a.Do == "head" && a.Number == k.number && a.Head == k.head }) {
