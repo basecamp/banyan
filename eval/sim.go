@@ -242,7 +242,6 @@ type Sim struct {
 	crashAfterPush bool
 
 	answers map[string]queue.Answer // what the recorded git answered the opening tick, which that tick alone reads
-	stood   map[string]queue.SHA    // the recorded merge of each standing chain's member, by its parent, number and head
 	seeded  bool                    // the opening world is in place
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
@@ -403,9 +402,6 @@ func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool
 	if p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head) {
 		return "", false
 	}
-	if sha, ok := s.stood[fmt.Sprintf("%s %d %s", parent, pr.Number, pr.Head)]; ok && note == "" {
-		return sha, true
-	}
 	return s.commit(parent, pr.Head, note, pr.Number), true
 }
 
@@ -448,7 +444,7 @@ func (s *Sim) Seen(sha queue.SHA) bool {
 // each build standing in it.
 func (s *Sim) seed() {
 	o := s.shape.Opening
-	s.seeded, s.answers, s.trunk, s.stood = true, o.Answers, o.Trunk, map[string]queue.SHA{}
+	s.seeded, s.answers, s.trunk = true, o.Answers, o.Trunk
 	s.trunkHolds(o.Trunk)
 	for _, pr := range o.PRs {
 		if p := s.prs[pr.Number]; p != nil {
@@ -472,7 +468,6 @@ func (s *Sim) stand(b Standing) {
 			sha = b.SHA
 		}
 		s.made(sha, parent, m.Head, m.Number)
-		s.stood[fmt.Sprintf("%s %d %s", parent, m.Number, m.Head)] = sha
 		if s.prs[m.Number] == nil {
 			p := &simPR{back: never, gone: true}
 			p.Number, p.Head = m.Number, m.Head
