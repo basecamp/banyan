@@ -403,7 +403,8 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 // standing in it is answered as the records after it first read it answered, at that record's
 // time. One they never read answered keeps the time of the last that read it pending as the
 // earliest it can answer, and the replay draws its time and verdict as it would any build's.
-// It begins when a record reads it begun, or else when it is answered.
+// It begins when a record reads it begun, or else, where it is answered, when it was pushed, or
+// where no push is recorded, when a record first read it answered.
 func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKey]bool) *Opening {
 	r := recs[at]
 	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: maps.Clone(r.Commits), Actions: r.Actions}
@@ -439,6 +440,8 @@ func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKe
 			s.Start = started.Sub(from)
 		case b.Verdict == queue.Pending:
 			s.Start = s.Answered
+		case !b.Pushed.IsZero():
+			s.Start = b.Pushed.Sub(from)
 		default:
 			first := slices.IndexFunc(recs, func(n queue.Recording) bool {
 				return slices.ContainsFunc(n.World.Builds, func(l queue.Build) bool { return l.SHA == b.SHA && l.Verdict != queue.Pending })

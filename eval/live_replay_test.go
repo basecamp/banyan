@@ -2271,3 +2271,18 @@ func TestReplayProbesAStandingCandidateThatFailsInTheWindowByTheJobsTheRecordRea
 		t.Errorf("the candidate's failed jobs where the replay probes it: %v, want [ci/unit] as recorded", probed)
 	}
 }
+
+func TestReplayOrdersAStandingRedWithNoRecordedStartByItsPush(t *testing.T) {
+	recs := plannedDay(threeQueued(3), dials(1, 3, false), 40, func(*Sim) {})
+	for _, r := range recs {
+		for i, b := range r.World.Builds {
+			if b.Kind == queue.Check && b.Round == 2 && slices.ContainsFunc(b.Chain, func(m queue.Member) bool { return m.Number == 3 }) {
+				r.World.Builds[i].Started = time.Time{}
+			}
+		}
+	}
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(35*time.Minute), replayStart.Add(40*time.Minute))
+	if s := runReplay(w); len(s.Broken) > 0 || s.Ejected["culprit"] != 1 {
+		t.Fatalf("broken %v, ejected %v, want #3 ejected on a fair test whose first red was pushed before its pass began", s.Broken, s.Ejected)
+	}
+}
