@@ -2228,6 +2228,26 @@ func TestReplayRowCountsTheTakeOutsExcusedByAStandingUnexplainedRed(t *testing.T
 	}
 }
 
+func TestReplayCountsATakeOutExcusedBeforeTheWindowAsItCountsItsInvariants(t *testing.T) {
+	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	var marked []queue.SHA
+	for _, sha := range s.shas() {
+		if s.builds[sha].unexplained {
+			marked = append(marked, sha)
+		}
+	}
+	if s.now >= 0 || len(marked) == 0 {
+		t.Fatalf("at %v, %d standing reds marked; want the opening before the window with one", s.now, len(marked))
+	}
+	s.eject(queue.Action{Do: "eject", PR: 2, Cause: "culprit", Evidence: []queue.SHA{marked[0], marked[0], marked[0]}})
+	s.step(0)
+	if s.Excused != 1 {
+		t.Errorf("excused take-outs %d after the window opened, want the one before it kept", s.Excused)
+	}
+}
+
 // onAnotherGit is the same records on a git whose commits the replay's simulator never makes.
 func onAnotherGit(t *testing.T, recs []queue.Recording) []queue.Recording {
 	t.Helper()

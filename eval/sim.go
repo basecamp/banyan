@@ -253,6 +253,7 @@ type Sim struct {
 
 	Trace   io.Writer
 	Broken  []string       // invariants broken, each with what happened
+	Excused int            // innocent take-outs citing as a failure a standing build the record read failed for no known reason
 	Stopped time.Duration  // when a queue that did not keep up was stopped
 	Left    map[int]string // the cause each ejected pull request last left for
 	Minutes float64        // the time its builds took, each to its end
@@ -277,7 +278,6 @@ type scored struct {
 	LastLand time.Duration
 	Lands    []time.Duration // when each pull request landed
 	Stood    int             // pull requests landed on a build standing at the opening
-	Excused  int             // innocent take-outs citing as a failure a standing build the record read failed for no known reason
 
 	RedCandidates   int
 	RedPullRequests int
