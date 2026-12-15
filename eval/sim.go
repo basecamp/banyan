@@ -231,10 +231,11 @@ type Sim struct {
 	prs     map[int]*simPR
 	byHead  map[queue.SHA]int
 	builds  map[queue.SHA]*simBuild
-	holds   map[queue.SHA]map[int]bool // the pull requests in each commit's tree
-	under   map[queue.SHA]queue.SHA    // each commit's parent
-	merges  map[queue.SHA]queue.Member // the pull request each merge commit merges
-	trunks  map[queue.SHA]bool         // the commits the trunk holds
+	holds   map[queue.SHA]map[int]bool       // the pull requests in each commit's tree
+	under   map[queue.SHA]queue.SHA          // each commit's parent
+	merges  map[queue.SHA]queue.Member       // the pull request each merge commit merges
+	above   map[queue.SHA]map[queue.SHA]bool // each head git merged above each lower head of a standing chain
+	trunks  map[queue.SHA]bool               // the commits the trunk holds
 	seen    map[queue.SHA]bool
 	started int
 	next    int
@@ -292,7 +293,7 @@ func NewSim(shape Shape, cfg queue.Config, seed int64) *Sim {
 	}
 	s := &Sim{shape: shape, cfg: cfg, plan: queue.Plan, verify: queue.Verify, rng: rand.New(rand.NewSource(seed)), epoch: time.Unix(1_800_000_000, 0).UTC(),
 		trunk: "trunk0", prs: map[int]*simPR{}, byHead: map[queue.SHA]int{}, builds: map[queue.SHA]*simBuild{},
-		holds: map[queue.SHA]map[int]bool{"trunk0": {}}, under: map[queue.SHA]queue.SHA{}, merges: map[queue.SHA]queue.Member{}, trunks: map[queue.SHA]bool{"trunk0": true}, seen: map[queue.SHA]bool{}, Left: map[int]string{},
+		holds: map[queue.SHA]map[int]bool{"trunk0": {}}, under: map[queue.SHA]queue.SHA{}, merges: map[queue.SHA]queue.Member{}, above: map[queue.SHA]map[queue.SHA]bool{}, trunks: map[queue.SHA]bool{"trunk0": true}, seen: map[queue.SHA]bool{}, Left: map[int]string{},
 		scored: scored{Ejected: map[string]int{}}}
 	if shape.Opening != nil {
 		s.epoch = shape.Opening.From
@@ -404,11 +405,11 @@ func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool
 }
 
 // clashes says the parent's tree holds a pull request, at the head it was merged at, that git
-// cannot merge with this head.
+// cannot merge with this head. A head a standing chain merged above another merges above it.
 func (s *Sim) clashes(parent, head queue.SHA) bool {
 	others := s.shape.Clashing[head]
 	for at := parent; len(others) > 0 && at != ""; at = s.under[at] {
-		if others[s.merges[at].Head] {
+		if below := s.merges[at].Head; others[below] && !s.above[head][below] {
 			return true
 		}
 	}
@@ -462,6 +463,12 @@ func (s *Sim) stand(b Standing) {
 			sha = b.SHA
 		}
 		s.made(sha, parent, m.Head, m.Number)
+		if s.above[m.Head] == nil {
+			s.above[m.Head] = map[queue.SHA]bool{}
+		}
+		for _, lower := range b.Chain[:i] {
+			s.above[m.Head][lower.Head] = true
+		}
 		if s.prs[m.Number] == nil {
 			p := &simPR{back: never, gone: true}
 			p.Number, p.Head = m.Number, m.Head
