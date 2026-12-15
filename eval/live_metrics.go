@@ -111,6 +111,7 @@ type simulatedMeasures struct {
 	UnplayedRedTrunkMinutes          float64         `json:"unplayed_red_trunk_minutes"`
 	DeparturesAfterAnUnconfirmedPlan int             `json:"departures_after_an_unconfirmed_plan"`
 	InvariantFailures                int             `json:"invariant_failures"`
+	ExcusedTakeOuts                  float64         `json:"excused_take_outs"`
 	WaitingAtOpen                    float64         `json:"waiting_at_open"`
 	OpeningPlan                      *planDifference `json:"opening_plan,omitempty"`
 	NextPlan                         *planDifference `json:"next_plan,omitempty"`
