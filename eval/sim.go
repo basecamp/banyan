@@ -216,6 +216,7 @@ type simBuild struct {
 	answer     queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
 	jobs       []string      // the contexts the record read failed with that verdict
 	unstarted  bool          // standing answered with no start recorded: its start orders it as evidence only
+	stood      bool          // standing at the opening, so none of its time is in Minutes
 }
 
 // Sim is one simulated world: the repository, its CI and the hidden facts that decide
@@ -484,7 +485,7 @@ func (s *Sim) stand(b Standing) {
 	if b.Kind != queue.Candidate {
 		s.made(b.SHA, parent, "", 0)
 	}
-	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer, jobs: b.Jobs, unstarted: b.Verdict != queue.Pending && b.Started.IsZero()}
+	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer, jobs: b.Jobs, stood: true, unstarted: b.Verdict != queue.Pending && b.Started.IsZero()}
 	if b.Answer == queue.Pending {
 		sb.end = max(b.Pushed.Sub(s.epoch)+s.takes(b.Build, b.Guilty), b.Answered+time.Second)
 		sb.start = min(sb.start, sb.end)
@@ -922,7 +923,7 @@ func (s *Sim) apply(a queue.Action) {
 		if b := s.builds[a.SHA]; b != nil && s.pool != nil && s.shape.Cancels {
 			s.pool.cancel(b, s.now)
 		}
-		if b := s.builds[a.SHA]; b != nil && s.shape.Cancels && b.end != never && b.end > s.now {
+		if b := s.builds[a.SHA]; b != nil && s.shape.Cancels && !b.stood && b.end != never && b.end > s.now {
 			s.Minutes -= (b.end - s.now).Minutes()
 		}
 		delete(s.builds, a.SHA)

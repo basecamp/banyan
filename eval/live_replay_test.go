@@ -2306,3 +2306,23 @@ func TestReplayComparesALandingByItsMembersNumbersAndHeads(t *testing.T) {
 		t.Errorf("a landing of another head is the same: %+v", d)
 	}
 }
+
+func TestReplayChargesNothingForCancellingABuildStandingAtTheOpening(t *testing.T) {
+	_, w, _ := recordedWindow(t, redBeforeTheWindow(), replayStart.Add(25*time.Minute), replayStart.Add(50*time.Minute))
+	s := NewSim(replayShape(w), w.cfg, 1)
+	s.play()
+	s.shape.Cancels = true
+	cancelled := 0
+	for _, sha := range s.shas() {
+		if b := s.builds[sha]; b.Verdict == queue.Pending && b.end > s.now {
+			s.apply(queue.Action{Do: "delete", SHA: sha})
+			cancelled++
+		}
+	}
+	if cancelled == 0 {
+		t.Fatalf("no build stands pending at the opening")
+	}
+	if s.Minutes != 0 {
+		t.Errorf("minutes %v after cancelling only builds standing at the opening, want 0", s.Minutes)
+	}
+}
