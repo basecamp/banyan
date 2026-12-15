@@ -241,7 +241,6 @@ type Sim struct {
 
 	answers map[string]queue.Answer // what a recorded git answered, for the commits it was asked about
 	seeded  bool                    // the opening world is in place
-	forced  bool                    // a recorded verdict fails a build for no reason the world holds
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
 	readiness bool
@@ -489,7 +488,6 @@ func (s *Sim) stand(b Standing) {
 		sb.errored = fate < s.shape.Errored
 		sb.flake = !sb.errored && fate < s.shape.Errored+flake
 	}
-	s.forced = s.forced || b.Answer == queue.Failure || b.Answer == queue.Error
 	s.builds[b.SHA], s.seen[b.SHA] = sb, true
 }
 
@@ -620,7 +618,7 @@ func (s *Sim) flakes() bool {
 			return true
 		}
 	}
-	return s.forced || s.shape.Script == nil && (s.shape.Flake > 0 || s.shape.ProbeFlake > 0)
+	return s.shape.Script == nil && (s.shape.Flake > 0 || s.shape.ProbeFlake > 0)
 }
 
 func (s *Sim) verdict(b *simBuild) queue.Verdict {
