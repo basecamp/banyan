@@ -2225,7 +2225,10 @@ func retries(acts []queue.Action) (tries []bool) {
 	return tries
 }
 
-func TestReplayNumbersTheRebuildOfAStandingRedBatchAsTheRecordDoes(t *testing.T) {
+// The record numbers the rebuild of a batch that stood red at the opening on, as the second try of
+// commits its git built. The replay's git names its own commits and knows only the standing
+// build's, so its rebuild is a first try of a commit no build has used.
+func TestReplayRebuildsABatchThatStoodRedAtTheOpeningAsAFirstTryUnderItsOwnName(t *testing.T) {
 	recs := onAnotherGit(t, rebuiltOnTheTrunk())
 	if at := readAt(recs, 22); at == nil || !slices.Equal(retries(at.Actions), []bool{true}) {
 		t.Fatalf("the record does not rebuild #1 and #2 as a numbered try at 22m")
@@ -2233,14 +2236,27 @@ func TestReplayNumbersTheRebuildOfAStandingRedBatchAsTheRecordDoes(t *testing.T)
 	_, w, _ := recordedWindow(t, recs, replayStart.Add(15*time.Minute), replayStart.Add(60*time.Minute))
 	s := NewSim(replayShape(w), w.cfg, 1)
 	var tries []bool
+	var names []queue.SHA
 	s.plan = func(world queue.World, c queue.Config) []queue.Action {
 		acts := queue.Plan(world, c)
 		tries = append(tries, retries(acts)...)
+		for _, a := range acts {
+			if a.Do == "push" && a.Build.Kind == queue.Candidate && len(a.Build.Chain) == 2 {
+				names = append(names, a.Build.SHA)
+			}
+		}
 		return acts
 	}
 	s.Run()
-	if !slices.Equal(tries, []bool{true}) {
-		t.Errorf("the replay's rebuilds of #1 and #2 are numbered tries: %v, want [true] as recorded", tries)
+	if !slices.Equal(tries, []bool{false}) {
+		t.Errorf("the replay's rebuilds of #1 and #2 are numbered tries: %v, want [false], a first try", tries)
+	}
+	for _, sha := range names {
+		if slices.ContainsFunc(recs, func(r queue.Recording) bool {
+			return slices.ContainsFunc(r.World.Builds, func(b queue.Build) bool { return b.SHA == sha })
+		}) {
+			t.Errorf("the replay's rebuild %.7s is a commit the record built", sha)
+		}
 	}
 }
 

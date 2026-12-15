@@ -84,16 +84,14 @@ type Shape struct {
 }
 
 // Opening is a recorded world: the trunk, the pull requests queued as recorded, the builds
-// standing, every answer the git gave its tick, which planned Actions on it, and the plain merge
-// of each member of a standing build. Its times are from From, the replay's zero, and At is the
-// record's own.
+// standing with the commits they name, and the Actions its tick planned. Its times are from From,
+// the replay's zero, and At is the record's own.
 type Opening struct {
 	From    time.Time
 	At      time.Duration
 	Trunk   queue.SHA
 	PRs     []queue.PR
 	Builds  []Standing
-	Answers map[string]queue.Answer
 	Actions []queue.Action
 	Next    *Tick
 }
@@ -245,9 +243,8 @@ type Sim struct {
 
 	crashAfterPush bool
 
-	answers map[string]queue.Answer // the opening's git answers, which name the commits the record built
-	seeded  bool                    // the opening world is in place
-	excused map[headKey]bool        // heads of a build standing at the opening that the record read failed for no reason the replay knows
+	seeded  bool             // the opening world is in place
+	excused map[headKey]bool // heads of a build standing at the opening that the record read failed for no reason the replay knows
 
 	// readiness asks that each tick be kept in Ready, as the daily row keeps a recorded one.
 	readiness bool
@@ -395,19 +392,12 @@ func (s *Sim) read(b queue.Build) queue.Build {
 	return b
 }
 
-// Merge merges as the recorded git did where it was asked the same, so a commit the record
-// built keeps its name and history. What the simulated world refuses it refuses first.
+// Merge merges by the simulated world's facts and names the commit it makes itself, at every
+// tick: a commit a standing build names keeps its name only as that build's.
 func (s *Sim) Merge(parent queue.SHA, pr queue.PR, note string) (queue.SHA, bool) {
 	p := s.prs[pr.Number]
 	refused := p.conflict || s.shape.Recorded && p.ahead != 0 || p.ahead > 0 && s.holds[parent][p.ahead] || s.clashes(parent, pr.Head)
-	a, recorded := s.answers[fmt.Sprintf("merge %s %d %s %q", parent, pr.Number, pr.Head, note)]
-	switch {
-	case recorded && !refused:
-		if a.OK {
-			s.made(a.SHA, parent, pr.Head, pr.Number)
-		}
-		return a.SHA, a.OK
-	case refused:
+	if refused {
 		return "", false
 	}
 	return s.commit(parent, pr.Head, note, pr.Number), true
@@ -437,22 +427,18 @@ func (s *Sim) leftWaiting(p *simPR) bool {
 }
 
 func (s *Sim) Mark(parent queue.SHA, note string) queue.SHA {
-	if a, ok := s.answers[fmt.Sprintf("mark %s %q", parent, note)]; ok {
-		s.made(a.SHA, parent, "", 0)
-		return a.SHA
-	}
 	return s.commit(parent, "", note, 0)
 }
 
 func (s *Sim) Seen(sha queue.SHA) bool {
-	return s.seen[sha] || s.answers["seen "+sha].Seen
+	return s.seen[sha]
 }
 
 // seed puts the opening world in place: its trunk and git, each pull request as recorded, and
 // each build standing in it.
 func (s *Sim) seed() {
 	o := s.shape.Opening
-	s.seeded, s.answers, s.trunk, s.excused = true, o.Answers, o.Trunk, map[headKey]bool{}
+	s.seeded, s.trunk, s.excused = true, o.Trunk, map[headKey]bool{}
 	s.trunkHolds(o.Trunk)
 	for _, pr := range o.PRs {
 		if p := s.prs[pr.Number]; p != nil {
