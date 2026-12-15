@@ -23,6 +23,7 @@ type Act struct {
 	First   bool           // label: it goes first in line
 	Breaks  bool           // head: it fails the whole build
 	Verdict queue.Verdict  // checks
+	Gate    string         // checks: the check that keeps the head out, where the record names it
 	Ahead   int            // hold: the pull request ahead that it conflicts with
 	After   []int          // conflict: the pull requests whose landing together brought it
 	Wait    string         // wait: a personal hold, empty to release it
@@ -163,7 +164,7 @@ func (s *Sim) act(a Act) bool {
 		s.byHead[p.Head] = p.Number
 	case "checks":
 		if p.Head == a.Head {
-			p.Checks, p.ready = a.Verdict, s.now
+			p.Checks, p.Gate, p.ready = a.Verdict, a.Gate, s.now
 			if a.Ready != nil {
 				p.ready = *a.Ready
 			}

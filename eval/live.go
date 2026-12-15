@@ -639,10 +639,13 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 				comparison.Acts[a.Do]++
 			}
 		}
-		if w.world != nil {
+		if o := w.world; o != nil {
 			s := NewSim(shape, w.cfg, 0)
 			s.play()
-			comparison.OpeningPlan = differences(w.world.Actions, queue.Plan(s.World(), s.cfg))
+			comparison.OpeningPlan = differences(o.Actions, queue.Plan(s.World(), s.cfg))
+			if o.Next != nil {
+				comparison.NextPlan = differences(o.Next.Actions, s.planAt(o.Next.At))
+			}
 		}
 		if len(waits) > 0 {
 			comparison.WaitP50Minutes, comparison.WaitP90Minutes = number(sc.WaitP50*shape.Build.Minutes()), number(sc.WaitP90*shape.Build.Minutes())

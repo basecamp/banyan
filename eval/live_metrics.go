@@ -112,6 +112,7 @@ type simulatedMeasures struct {
 	InvariantFailures                int             `json:"invariant_failures"`
 	WaitingAtOpen                    float64         `json:"waiting_at_open"`
 	OpeningPlan                      *planDifference `json:"opening_plan,omitempty"`
+	NextPlan                         *planDifference `json:"next_plan,omitempty"`
 	SettingsInWindow                 int             `json:"settings_in_window"`
 	Acts                             map[string]int  `json:"acts"`
 	UnattributedHolds                int             `json:"unattributed_holds"`

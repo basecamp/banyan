@@ -268,8 +268,8 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 			if !exists || old.Head != p.Head {
 				add(p.Number, Act{Do: "head", Head: p.Head, Breaks: broken[key]})
 			}
-			if !exists || old.Head != p.Head || old.Checks != p.Checks || old.Queued != p.Queued {
-				add(p.Number, Act{Do: "checks", Head: p.Head, Verdict: p.Checks, Ready: since})
+			if !exists || old.Head != p.Head || old.Checks != p.Checks || old.Gate != p.Gate || old.Queued != p.Queued {
+				add(p.Number, Act{Do: "checks", Head: p.Head, Verdict: p.Checks, Gate: p.Gate, Ready: since})
 			}
 			if !exists || old.Head != p.Head || old.Wait != p.Wait || old.Queued != p.Queued {
 				add(p.Number, Act{Do: "wait", Wait: p.Wait, Ready: since})
@@ -392,6 +392,10 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKey]bool) *Opening {
 	r := recs[at]
 	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: r.Commits, Actions: r.Actions}
+	if i := slices.IndexFunc(recs[at:], func(n queue.Recording) bool { return n.World.Now.After(r.World.Now) }); i >= 0 {
+		n := recs[at+i]
+		o.Next = &Tick{At: n.World.Now.Sub(from), Actions: n.Actions}
+	}
 	for i, prior := range recs[:at+1] {
 		for _, b := range prior.World.Builds {
 			o.Seen = append(o.Seen, b.SHA)

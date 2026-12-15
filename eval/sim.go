@@ -95,6 +95,54 @@ type Opening struct {
 	Answers map[string]queue.Answer
 	Seen    []queue.SHA
 	Actions []queue.Action
+	Next    *Tick
+}
+
+// Tick is the first pass of a recorded tick: when it read the world, and what it planned.
+type Tick struct {
+	At      time.Duration
+	Actions []queue.Action
+}
+
+// planAt runs the replay to at and gives the first plan it makes there, nil where it makes none.
+func (s *Sim) planAt(at time.Duration) []queue.Action {
+	var first []queue.Action
+	planned, plan := false, s.plan
+	s.plan = func(w queue.World, c queue.Config) []queue.Action {
+		acts := plan(w, c)
+		if !planned && s.now == at {
+			first, planned = acts, true
+		}
+		return acts
+	}
+	s.tick()
+	for len(s.Broken) == 0 && !planned && s.now < at {
+		s.step(min(s.nextStep(), at))
+	}
+	return first
+}
+
+// nextStep is when a recorded replay next steps: a tick on, or sooner at the next act, the window's
+// start, or a seeded build's recorded answer.
+func (s *Sim) nextStep() time.Duration {
+	next := s.now + tick
+	if !s.shape.Recorded {
+		return next
+	}
+	for _, acts := range s.history.acts {
+		if len(acts) > 0 && acts[0].At > s.now {
+			next = min(next, acts[0].At)
+		}
+	}
+	if s.now < 0 {
+		next = min(next, 0)
+	}
+	for _, b := range s.builds {
+		if b.answer != queue.Pending && b.Verdict == queue.Pending && b.end > s.now {
+			next = min(next, b.end)
+		}
+	}
+	return next
 }
 
 // Standing is a build standing in an opening record as the record read it, with when CI began
@@ -1047,22 +1095,7 @@ func (s *Sim) Run() {
 			s.tick()
 		}
 		for len(s.Broken) == 0 {
-			next := s.now + tick
-			if s.shape.Recorded {
-				for _, acts := range s.history.acts {
-					if len(acts) > 0 && acts[0].At > s.now {
-						next = min(next, acts[0].At)
-					}
-				}
-				if s.now < 0 {
-					next = min(next, 0)
-				}
-				for _, b := range s.builds {
-					if b.answer != queue.Pending && b.Verdict == queue.Pending && b.end > s.now {
-						next = min(next, b.end)
-					}
-				}
-			}
+			next := s.nextStep()
 			if next >= s.shape.Stop {
 				break
 			}
