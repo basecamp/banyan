@@ -430,7 +430,7 @@ func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKe
 				started = l.Started
 			}
 			if s.Answered = later.World.Now.Sub(from); l.Verdict != queue.Pending {
-				s.Answer = l.Verdict
+				s.Answer, s.Jobs = l.Verdict, l.Failed
 				break
 			}
 		}

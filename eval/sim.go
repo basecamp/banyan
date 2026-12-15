@@ -148,13 +148,14 @@ func (s *Sim) nextStep() time.Duration {
 
 // Standing is a build standing in an opening record as the record read it, with when CI began
 // it, or where no record says, when the records first read it answered, and its answer and
-// when the records first read it. A build the records never read answered has a Pending
-// answer, and Answered is the last time they read it pending. Guilty says it holds a head that
-// breaks the build.
+// when the records first read it, with the contexts they read failed beside it. A build the
+// records never read answered has a Pending answer, and Answered is the last time they read it
+// pending. Guilty says it holds a head that breaks the build.
 type Standing struct {
 	queue.Build
 	Start, Answered time.Duration
 	Answer          queue.Verdict
+	Jobs            []string
 	Guilty          bool
 }
 
@@ -213,6 +214,7 @@ type simBuild struct {
 	errored    bool
 	guilty     bool          // its tree, at the heads it was pushed with, fails for a pull request's own reason
 	answer     queue.Verdict // the verdict a record read for it, which it gives at end, Pending where none
+	jobs       []string      // the contexts the record read failed with that verdict
 	unstarted  bool          // standing answered with no start recorded: its start orders it as evidence only
 }
 
@@ -482,7 +484,7 @@ func (s *Sim) stand(b Standing) {
 	if b.Kind != queue.Candidate {
 		s.made(b.SHA, parent, "", 0)
 	}
-	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer, unstarted: b.Verdict != queue.Pending && b.Started.IsZero()}
+	sb := &simBuild{Build: b.Build, start: b.Start, end: b.Answered, guilty: b.Guilty, answer: b.Answer, jobs: b.Jobs, unstarted: b.Verdict != queue.Pending && b.Started.IsZero()}
 	if b.Answer == queue.Pending {
 		sb.end = max(b.Pushed.Sub(s.epoch)+s.takes(b.Build, b.Guilty), b.Answered+time.Second)
 		sb.start = min(sb.start, sb.end)
@@ -703,7 +705,7 @@ func (s *Sim) step(at time.Duration) {
 		if b := s.builds[sha]; b.Verdict == queue.Pending && !b.lost && s.now >= b.end {
 			switch {
 			case b.answer != queue.Pending:
-				b.Verdict = b.answer
+				b.Verdict, b.Failed = b.answer, b.jobs
 			case b.errored || !s.shape.Recorded && s.chance(s.shape.Errored):
 				b.Verdict = queue.Error
 				s.say("  %.7s errored", sha)

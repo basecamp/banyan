@@ -2243,3 +2243,31 @@ func TestReplayNumbersTheRebuildOfAStandingRedBatchAsTheRecordDoes(t *testing.T)
 		t.Errorf("the replay's rebuilds of #1 and #2 are numbered tries: %v, want [true] as recorded", tries)
 	}
 }
+
+func TestReplayProbesAStandingCandidateThatFailsInTheWindowByTheJobsTheRecordReadFailed(t *testing.T) {
+	one := replayPR(1)
+	building := queue.Build{SHA: "x", Base: "t", Chain: []queue.Member{{Number: 1, Head: one.Head, Merge: "x"}}, Pushed: replayStart, Started: replayStart}
+	opening, failed := replayTick(4, one), replayTick(8, one)
+	opening.World.Builds = []queue.Build{building}
+	building.Verdict, building.Failed = queue.Failure, []string{"ci/unit"}
+	failed.World.Builds = []queue.Build{building}
+	opening.Config, failed.Config = dials(1, 1, true), dials(1, 1, true)
+	_, w, _ := recordedWindow(t, []queue.Recording{opening, failed, replayTick(20, one)}, replayStart.Add(5*time.Minute), replayStart.Add(20*time.Minute))
+	s := NewSim(replayShape(w), w.cfg, 1)
+	var probed [][]string
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		acts := queue.Plan(world, c)
+		if slices.ContainsFunc(acts, func(a queue.Action) bool { return a.Do == "push" && a.Build.Kind == queue.Probe }) {
+			for _, b := range world.Builds {
+				if b.SHA == "x" {
+					probed = append(probed, b.Failed)
+				}
+			}
+		}
+		return acts
+	}
+	s.Run()
+	if len(probed) == 0 || !slices.Equal(probed[0], []string{"ci/unit"}) {
+		t.Errorf("the candidate's failed jobs where the replay probes it: %v, want [ci/unit] as recorded", probed)
+	}
+}
