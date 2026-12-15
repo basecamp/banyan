@@ -2326,3 +2326,48 @@ func TestReplayChargesNothingForCancellingABuildStandingAtTheOpening(t *testing.
 		t.Errorf("minutes %v after cancelling only builds standing at the opening, want 0", s.Minutes)
 	}
 }
+
+// returnsFromTheOpening plays a pull request queued at an opening record lead minutes before the
+// window, every build of it flaking, with the opening installed.
+func returnsFromTheOpening(t *testing.T, lead int, stop time.Duration) (*Sim, map[time.Duration]simPR, []time.Duration) {
+	p := replayPR(1)
+	p.Queued = replayStart.Add(-time.Duration(lead) * time.Minute)
+	_, w, _ := replayWindow(t, []queue.Recording{replayTick(-lead, p), replayTick(10, p)}, 30)
+	s := NewSim(Shape{Recorded: true, Acts: w.acts, Stop: stop + time.Nanosecond, Build: 2 * time.Minute, Flake: 1, Opening: w.world}, w.cfg, 1)
+	at := map[time.Duration]simPR{}
+	var ticks []time.Duration
+	s.plan = func(world queue.World, c queue.Config) []queue.Action {
+		for sha, b := range s.builds {
+			b.flake = s.holds[sha][1]
+		}
+		if _, ok := at[s.now]; !ok {
+			at[s.now], ticks = *s.prs[1], append(ticks, s.now)
+		}
+		return queue.Plan(world, c)
+	}
+	s.Run()
+	return s, at, ticks
+}
+
+func TestReplayLabelsAgainAfterZeroAPullRequestEjectedInErrorBeforeTheWindow(t *testing.T) {
+	if s, _, _ := returnsFromTheOpening(t, 13, 4*time.Minute); s.now != 4*time.Minute || s.Left[1] != "culprit" || s.prs[1].queued || s.prs[1].back != 5*time.Minute {
+		t.Fatalf("at %v #1 left %q, queued %v, back at %v, want out at 4m until 5m after a wrong ejection at -5m", s.now, s.Left[1], s.prs[1].queued, s.prs[1].back)
+	}
+	if s, _, _ := returnsFromTheOpening(t, 13, 6*time.Minute); s.now != 6*time.Minute || !s.prs[1].queued || s.prs[1].ready != -13*time.Minute {
+		t.Fatalf("at %v #1 queued %v, ready at %v; want back at 6m, the first tick from its return, on its clock from -13m", s.now, s.prs[1].queued, s.prs[1].ready)
+	}
+}
+
+func TestReplayLabelsAgainBeforeZeroAPullRequestEjectedInErrorWhoseReturnFallsDueThen(t *testing.T) {
+	s, at, ticks := returnsFromTheOpening(t, 21, 30*time.Minute)
+	out, ok := at[-5*time.Minute]
+	if !ok || out.queued || out.back != -3*time.Minute || s.Left[1] != "culprit" {
+		t.Fatalf("at -5m #1 ticked %v, queued %v, back at %v, left %q; want out until -3m after a wrong ejection at -13m", ok, out.queued, out.back, s.Left[1])
+	}
+	if i := slices.Index(ticks, -5*time.Minute); i+1 >= len(ticks) || ticks[i+1] != -3*time.Minute || !at[-3*time.Minute].queued {
+		t.Fatalf("ticks %v, #1 queued at -3m %v; want queued again at -3m, the first tick from its return", ticks, at[-3*time.Minute].queued)
+	}
+	if open, ok := at[0]; !ok || !open.queued || open.ready != -21*time.Minute {
+		t.Fatalf("at the window's start #1 ticked %v, queued %v, ready at %v; want it queued on its clock from -21m", ok, open.queued, open.ready)
+	}
+}
