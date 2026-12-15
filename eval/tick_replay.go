@@ -92,7 +92,7 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 	opens := min(recs[windowIndex].World.Now.Sub(start), 0)
 	w.world = nil
 	if !recs[windowIndex].World.Now.After(start) {
-		w.world = openingOn(recs, windowIndex, start, broken)
+		w.world = openingOn(recs, windowIndex, start, to, broken)
 	}
 	w.episodes, w.unplayed, w.unplayedFor = nil, 0, 0
 	for _, span := range spans {
@@ -405,13 +405,13 @@ func (w *window) recorded(recs []queue.Recording, ready map[recordedHead]time.Ti
 // earliest it can answer, and the replay draws its time and verdict as it would any build's.
 // It begins when a record reads it begun, or else, where it is answered, when it was pushed, or
 // where no push is recorded, when a record first read it answered.
-func openingOn(recs []queue.Recording, at int, from time.Time, broken map[headKey]bool) *Opening {
+func openingOn(recs []queue.Recording, at int, from, to time.Time, broken map[headKey]bool) *Opening {
 	r := recs[at]
 	o := &Opening{From: from, At: r.World.Now.Sub(from), Trunk: r.World.Trunk, PRs: r.World.PRs, Answers: maps.Clone(r.Commits), Actions: r.Actions}
 	if o.Answers == nil {
 		o.Answers = map[string]queue.Answer{}
 	}
-	if i := slices.IndexFunc(recs[at:], func(n queue.Recording) bool { return n.World.Now.After(r.World.Now) }); i >= 0 {
+	if i := slices.IndexFunc(recs[at:], func(n queue.Recording) bool { return n.World.Now.After(r.World.Now) }); i >= 0 && recs[at+i].World.Now.Before(to) {
 		n := recs[at+i]
 		o.Next = &Tick{At: n.World.Now.Sub(from), Actions: n.Actions}
 	}

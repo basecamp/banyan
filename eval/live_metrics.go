@@ -164,12 +164,18 @@ func differences(recorded, planned []queue.Action) *planDifference {
 }
 
 // compared is an action as differences reads it: a push by its base and its members' numbers
-// and heads, since the replay composes merge commits of its own.
+// and heads, and a landing by its members', since the replay composes merge commits of its own.
 func compared(a queue.Action) string {
-	if a.Do == "push" {
+	switch a.Do {
+	case "push":
 		a.Build.SHA, a.Build.Chain = "", slices.Clone(a.Build.Chain)
 		for i := range a.Build.Chain {
 			a.Build.Chain[i].Merge = ""
+		}
+	case "land":
+		a.SHA, a.Members = "", slices.Clone(a.Members)
+		for i := range a.Members {
+			a.Members[i].Merge = ""
 		}
 	}
 	line, _ := json.Marshal(a)

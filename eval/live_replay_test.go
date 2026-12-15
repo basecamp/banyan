@@ -2286,3 +2286,23 @@ func TestReplayOrdersAStandingRedWithNoRecordedStartByItsPush(t *testing.T) {
 		t.Fatalf("broken %v, ejected %v, want #3 ejected on a fair test whose first red was pushed before its pass began", s.Broken, s.Ejected)
 	}
 }
+
+func TestReplayComparesNoNextTickAtOrAfterTheWindowsEnd(t *testing.T) {
+	one := replayPR(1)
+	_, w, _ := recordedWindow(t, []queue.Recording{replayTick(4, one), replayTick(20, one)}, replayStart.Add(5*time.Minute), replayStart.Add(20*time.Minute))
+	if _, sim := w.simulate(Shape{}, Score{}); sim.NextPlan != nil {
+		t.Errorf("next-tick plan %+v, want none: the record's next tick is at the window's end", *sim.NextPlan)
+	}
+}
+
+func TestReplayComparesALandingByItsMembersNumbersAndHeads(t *testing.T) {
+	land := queue.Action{Do: "land", SHA: "x", Members: []queue.Member{{Number: 1, Head: "a", Merge: "x"}}}
+	other := queue.Action{Do: "land", SHA: "y", Members: []queue.Member{{Number: 1, Head: "a", Merge: "y"}}}
+	if d := differences([]queue.Action{land}, []queue.Action{other}); len(d.Missing)+len(d.Extra) > 0 {
+		t.Errorf("a landing of the same members on another commit differs: %+v", d)
+	}
+	other.Members[0].Head = "b"
+	if d := differences([]queue.Action{land}, []queue.Action{other}); d.Missing["land"] != 1 || d.Extra["land"] != 1 {
+		t.Errorf("a landing of another head is the same: %+v", d)
+	}
+}
