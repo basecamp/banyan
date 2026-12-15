@@ -411,6 +411,13 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.Arrivals, row.WaitingAtOpen, row.SettingsInWindow, row.LeftWaiting = &arrivals, &opening, &configs, &left
 		row.Withdrawn = &win.withdrawn
 		row.DeparturesAfterAnUnconfirmedPlan = &win.unconfirmedDepartures
+		if win.world != nil {
+			stood := 0
+			for _, b := range win.world.Builds {
+				stood += landedOn[b.SHA]
+			}
+			row.LandedOnBuildsStandingAtOpen = &stood
+		}
 	}
 	if row.SplitLandings+row.UnsplitLandings != landed {
 		return Score{}, window{}, liveRow{}, fmt.Errorf("split landings do not match counted landings")
@@ -471,7 +478,9 @@ type window struct {
 	timed                                           []timedBuild                  // a bounded window's whole builds whose time the record holds, with lower bounds for candidates still building when the queue dropped them with every member landed
 	failedBefore                                    []timedBuild                  // the same of the failed ones answered before it
 	times                                           []time.Duration               // the same, each as long as it took, less those a guilty head failed
-	failing                                         map[queue.SHA][]time.Duration // each guilty head's failed builds among both, answered from the replay's opening record on, each as long as it took
+	failing                                         map[queue.SHA][]time.Duration // each guilty head's failed builds among both, answered within evidenceReach before the window or in it, each as long as it took
+	seeding                                         int                           // how many of acts the opening record gives, which the window's own come after
+	world                                           *Opening                      // the recorded world the replay opens on, nil where no record is at or before the window
 	acts                                            []Act
 	unblamedRedCandidates, candidatesWithoutCulprit int
 	opening, left, withdrawn, settings              int
@@ -564,7 +573,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		shape.Episodes, shape.Script, shape.Takes = w.episodes, nil, nil
 		shape.Rerun, shape.Rescued, shape.Whole = 0, 0, 0
 		shape.Times, shape.Probe = w.times, w.probe
-		shape.Clashing, shape.Failing = w.clashing, w.failing
+		shape.Clashing, shape.Failing, shape.Opening = w.clashing, w.failing, w.world
 	} else if was.Good > 0 {
 		shape.Flake = float64(was.Flaked) / float64(was.Good)
 	}
@@ -572,7 +581,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 	var waits, labelled, ejects []float64
 	var added []float64
 	whole, wrong, hours := 0, 0, 0.0
-	probes, red, causes, left, opening, failures, unfixed := 0, 0, 0, 0, 0, 0, 0
+	probes, red, causes, left, opening, failures, unfixed, stood := 0, 0, 0, 0, 0, 0, 0, 0
 	redCandidates, redPullRequests, over30 := 0, 0, 0
 	for _, s := range each(seeds, func(i int) *Sim {
 		world, rng := shape, rand.New(rand.NewSource(int64(i)))
@@ -587,7 +596,7 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		return s
 	}) {
 		sc.Landed, whole, wrong, hours = sc.Landed+s.Landed, whole+s.Whole, wrong+s.Wrong, hours+s.LastLand.Hours()
-		probes, red, causes = probes+s.Probes, red+s.Red, causes+s.Ejected["culprit"]
+		probes, red, causes, stood = probes+s.Probes, red+s.Red, causes+s.Ejected["culprit"], stood+s.Stood
 		redCandidates, redPullRequests = redCandidates+s.RedCandidates, redPullRequests+s.RedPullRequests
 		added = append(added, s.QueueAdded...)
 		for _, minutes := range s.QueueAdded {
@@ -626,15 +635,25 @@ func (w window) simulate(shape Shape, was Score) (Score, liveComparison) {
 		comparison.Landed = number(float64(sc.Landed) / seeds)
 		comparison.simulatedMeasures = &simulatedMeasures{
 			WholeBuilds: float64(whole) / seeds, Probes: float64(probes) / seeds,
-			RedBuilds: float64(red) / seeds, EjectedAsCause: float64(causes) / seeds, LeftWaiting: float64(left) / seeds,
+			RedBuilds: float64(red) / seeds, EjectedAsCause: float64(causes) / seeds, LeftWaiting: float64(left) / seeds, LandedOnBuildsStandingAtOpen: float64(stood) / seeds,
 			QueueAddedP50Minutes: median(added), QueueAddedP90Minutes: quantile(added, 90), QueueAddedOver30: float64(over30) / seeds,
 			RedCandidates: float64(redCandidates) / seeds, RedPullRequests: float64(redPullRequests) / seeds,
 			UnblamedRedCandidates: w.unblamedRedCandidates, CandidatesWithoutACulprit: w.candidatesWithoutCulprit,
 			WaitingAtOpen: float64(opening) / seeds, InvariantFailures: failures, SettingsInWindow: w.settings, Acts: map[string]int{"label": 0, "unlabel": 0, "head": 0, "checks": 0, "wait": 0, "conflict": 0, "hold": 0, "ejected": 0, "settings": 0}, UnattributedHolds: w.ignoredHolds, ClashingPairs: w.clashingPairs, CulpritsUnattributed: w.unattributed, UnejectedGuiltyHeads: w.unejectedGuilty, RedTrunkSpans: len(w.episodes), UnfixedRedTrunkSpans: float64(unfixed) / seeds, UnplayedRedTrunkSpans: w.unplayed, UnplayedRedTrunkMinutes: w.unplayedFor.Minutes(), DeparturesAfterAnUnconfirmedPlan: w.unconfirmedDepartures,
 		}
-		for _, a := range w.acts {
+		for _, a := range w.acts[w.seeding:] {
 			if a.At >= 0 {
 				comparison.Acts[a.Do]++
+			}
+		}
+		if o := w.world; o != nil {
+			s := NewSim(shape, w.cfg, 0)
+			s.play()
+			if len(s.Broken) == 0 {
+				comparison.OpeningPlan = differences(o.Actions, queue.Plan(s.World(), s.cfg))
+				if o.Next != nil {
+					comparison.NextPlan = differences(o.Next.Actions, s.planAt(o.Next.At))
+				}
 			}
 		}
 		if len(waits) > 0 {

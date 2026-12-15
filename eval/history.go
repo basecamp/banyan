@@ -23,6 +23,7 @@ type Act struct {
 	First   bool           // label: it goes first in line
 	Breaks  bool           // head: it fails the whole build
 	Verdict queue.Verdict  // checks
+	Gate    string         // checks: the check that keeps the head out, where the record names it
 	Ahead   int            // hold: the pull request ahead that it conflicts with
 	After   []int          // conflict: the pull requests whose landing together brought it
 	Wait    string         // wait: a personal hold, empty to release it
@@ -73,6 +74,9 @@ func (s *Sim) play() {
 		for len(h.acts[n]) > 0 && (h.acts[n][0].At+h.behind[n] <= s.now || s.early(h.acts[n][0])) && s.act(h.acts[n][0]) {
 			h.acts[n] = h.acts[n][1:]
 		}
+	}
+	if o := s.shape.Opening; o != nil && !s.seeded && s.now >= o.At {
+		s.seed()
 	}
 }
 
@@ -156,11 +160,11 @@ func (s *Sim) act(a Act) bool {
 		if s.shape.Recorded || (p.conflict || p.ahead > 0) && a.At >= h.mended[a.Number]-2*time.Minute {
 			p.conflict, p.ahead = false, 0
 		}
-		p.Head, p.Checks, p.checksGreen, p.breaks, p.Note = a.Head, queue.Pending, never, a.Breaks, ""
+		p.Head, p.Checks, p.checksGreen, p.breaks, p.Note, p.Unmergeable = a.Head, queue.Pending, never, a.Breaks, "", false
 		s.byHead[p.Head] = p.Number
 	case "checks":
 		if p.Head == a.Head {
-			p.Checks, p.ready = a.Verdict, s.now
+			p.Checks, p.Gate, p.ready = a.Verdict, a.Gate, s.now
 			if a.Ready != nil {
 				p.ready = *a.Ready
 			}

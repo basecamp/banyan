@@ -58,6 +58,7 @@ type liveRow struct {
 	LeftWaiting                      *int       `json:"left_waiting,omitempty"`
 	Withdrawn                        *int       `json:"withdrawn,omitempty"`
 	LandingsWithoutAWait             *int       `json:"landings_without_a_wait,omitempty"`
+	LandedOnBuildsStandingAtOpen     *int       `json:"landed_on_builds_standing_at_open,omitempty"`
 	UnconfirmedLandingPlans          *int       `json:"unconfirmed_landing_plans,omitempty"`
 	BuildMedianMinutes               *float64   `json:"build_median_minutes"`
 	WaitP50                          *float64   `json:"wait_p50"`
@@ -100,33 +101,87 @@ type liveComparison struct {
 }
 
 type simulatedMeasures struct {
-	UnblamedRedCandidates            int            `json:"unblamed_red_candidates"`
-	CandidatesWithoutACulprit        int            `json:"candidates_without_a_culprit"`
-	CulpritsUnattributed             int            `json:"culprits_unattributed"`
-	UnejectedGuiltyHeads             int            `json:"unejected_guilty_heads"`
-	RedTrunkSpans                    int            `json:"red_trunk_spans"`
-	UnfixedRedTrunkSpans             float64        `json:"unfixed_red_trunk_spans"`
-	UnplayedRedTrunkSpans            int            `json:"unplayed_red_trunk_spans"`
-	UnplayedRedTrunkMinutes          float64        `json:"unplayed_red_trunk_minutes"`
-	DeparturesAfterAnUnconfirmedPlan int            `json:"departures_after_an_unconfirmed_plan"`
-	InvariantFailures                int            `json:"invariant_failures"`
-	WaitingAtOpen                    float64        `json:"waiting_at_open"`
-	SettingsInWindow                 int            `json:"settings_in_window"`
-	Acts                             map[string]int `json:"acts"`
-	UnattributedHolds                int            `json:"unattributed_holds"`
-	ClashingPairs                    *int           `json:"clashing_pairs,omitempty"`
-	WaitP50Minutes                   *float64       `json:"wait_p50_minutes"`
-	WaitP90Minutes                   *float64       `json:"wait_p90_minutes"`
-	WholeBuilds                      float64        `json:"whole_builds"`
-	Probes                           float64        `json:"probes"`
-	RedBuilds                        float64        `json:"red_builds"`
-	QueueAddedP50Minutes             *float64       `json:"queue_added_p50_minutes"`
-	QueueAddedP90Minutes             *float64       `json:"queue_added_p90_minutes"`
-	QueueAddedOver30                 float64        `json:"queue_added_over_30"`
-	RedCandidates                    float64        `json:"red_candidates"`
-	RedPullRequests                  float64        `json:"red_pull_requests"`
-	EjectedAsCause                   float64        `json:"ejected_as_cause"`
-	LeftWaiting                      float64        `json:"left_waiting"`
+	UnblamedRedCandidates            int             `json:"unblamed_red_candidates"`
+	CandidatesWithoutACulprit        int             `json:"candidates_without_a_culprit"`
+	CulpritsUnattributed             int             `json:"culprits_unattributed"`
+	UnejectedGuiltyHeads             int             `json:"unejected_guilty_heads"`
+	RedTrunkSpans                    int             `json:"red_trunk_spans"`
+	UnfixedRedTrunkSpans             float64         `json:"unfixed_red_trunk_spans"`
+	UnplayedRedTrunkSpans            int             `json:"unplayed_red_trunk_spans"`
+	UnplayedRedTrunkMinutes          float64         `json:"unplayed_red_trunk_minutes"`
+	DeparturesAfterAnUnconfirmedPlan int             `json:"departures_after_an_unconfirmed_plan"`
+	InvariantFailures                int             `json:"invariant_failures"`
+	WaitingAtOpen                    float64         `json:"waiting_at_open"`
+	OpeningPlan                      *planDifference `json:"opening_plan,omitempty"`
+	NextPlan                         *planDifference `json:"next_plan,omitempty"`
+	SettingsInWindow                 int             `json:"settings_in_window"`
+	Acts                             map[string]int  `json:"acts"`
+	UnattributedHolds                int             `json:"unattributed_holds"`
+	ClashingPairs                    *int            `json:"clashing_pairs,omitempty"`
+	WaitP50Minutes                   *float64        `json:"wait_p50_minutes"`
+	WaitP90Minutes                   *float64        `json:"wait_p90_minutes"`
+	WholeBuilds                      float64         `json:"whole_builds"`
+	Probes                           float64         `json:"probes"`
+	RedBuilds                        float64         `json:"red_builds"`
+	QueueAddedP50Minutes             *float64        `json:"queue_added_p50_minutes"`
+	QueueAddedP90Minutes             *float64        `json:"queue_added_p90_minutes"`
+	QueueAddedOver30                 float64         `json:"queue_added_over_30"`
+	RedCandidates                    float64         `json:"red_candidates"`
+	RedPullRequests                  float64         `json:"red_pull_requests"`
+	EjectedAsCause                   float64         `json:"ejected_as_cause"`
+	LeftWaiting                      float64         `json:"left_waiting"`
+	LandedOnBuildsStandingAtOpen     float64         `json:"landed_on_builds_standing_at_open"`
+}
+
+// planDifference is what one plan of a world holds beside another of it: how many actions the
+// first has, and of each kind of action, how many of the first's the second lacks and how many
+// of its own the first lacks.
+type planDifference struct {
+	Actions int            `json:"actions"`
+	Missing map[string]int `json:"missing"`
+	Extra   map[string]int `json:"extra"`
+}
+
+// differences compares two plans action by action, whatever their order.
+func differences(recorded, planned []queue.Action) *planDifference {
+	d := &planDifference{Actions: len(recorded), Missing: map[string]int{}, Extra: map[string]int{}}
+	left := map[string]int{}
+	for _, a := range recorded {
+		left[compared(a)]++
+	}
+	for _, a := range planned {
+		if line := compared(a); left[line] > 0 {
+			left[line]--
+		} else {
+			d.Extra[a.Do]++
+		}
+	}
+	for _, a := range recorded {
+		if line := compared(a); left[line] > 0 {
+			left[line]--
+			d.Missing[a.Do]++
+		}
+	}
+	return d
+}
+
+// compared is an action as differences reads it: a push by its base and its members' numbers
+// and heads, and a landing by its members', since the replay composes merge commits of its own.
+func compared(a queue.Action) string {
+	switch a.Do {
+	case "push":
+		a.Build.SHA, a.Build.Chain = "", slices.Clone(a.Build.Chain)
+		for i := range a.Build.Chain {
+			a.Build.Chain[i].Merge = ""
+		}
+	case "land":
+		a.SHA, a.Members = "", slices.Clone(a.Members)
+		for i := range a.Members {
+			a.Members[i].Merge = ""
+		}
+	}
+	line, _ := json.Marshal(a)
+	return string(line)
 }
 
 type liveMeasures struct {
