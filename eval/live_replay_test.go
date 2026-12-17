@@ -2164,12 +2164,41 @@ func stackedPassPastTheTimeout() []queue.Recording {
 }
 
 // A red the opening supplies with no guilty head fails in every seed, whatever the rates drawn.
+// landedBy is the builds a tick's landings land, as the tick read them.
+func landedBy(rec *queue.Recording) (landed []queue.Build) {
+	for _, a := range rec.Actions {
+		if a.Do != "land" {
+			continue
+		}
+		i := slices.IndexFunc(rec.World.Builds, func(b queue.Build) bool { return b.SHA == a.SHA })
+		if i < 0 || !slices.Equal(rec.World.Builds[i].Chain, a.Members) {
+			landed = append(landed, queue.Build{SHA: a.SHA, Chain: a.Members})
+			continue
+		}
+		landed = append(landed, rec.World.Builds[i])
+	}
+	return landed
+}
+
+// stackedOnTheRedOf1 says b is a candidate of #1 and #2 on trunk, stacked on the merge of #1
+// that a candidate of #1 alone built and failed, as the tick read it.
+func stackedOnTheRedOf1(rec *queue.Recording, b queue.Build, trunk queue.SHA) bool {
+	if b.Kind != queue.Candidate || b.Round != 0 || b.Base != trunk || len(b.Chain) != 2 || b.Chain[0].Number != 1 || b.Chain[1].Number != 2 || b.SHA != b.Chain[1].Merge {
+		return false
+	}
+	return slices.ContainsFunc(rec.World.Builds, func(red queue.Build) bool {
+		return red.Kind == queue.Candidate && red.Round == 0 && red.Base == trunk && red.Verdict == queue.Failure &&
+			red.SHA == b.Chain[0].Merge && slices.Equal(red.Chain, b.Chain[:1])
+	})
+}
+
 // Opened between the two ticks, where the stacked candidate is already late, the supplied third
 // failure takes #1 out with no flake in play, and the day is not judged.
 func TestReplayJudgesNoDayWhoseSuppliedRedsTakeOutAnInnocentWithNoFlakeDrawn(t *testing.T) {
 	recs := stackedPassPastTheTimeout()
-	if at := readAt(recs, 94); at == nil || !slices.ContainsFunc(at.Actions, func(a queue.Action) bool { return a.Do == "land" && len(a.Members) == 2 }) {
-		t.Fatalf("the record does not land #1 and #2 at 94m on the stacked candidate")
+	at := readAt(recs, 94)
+	if landed := landedBy(at); len(landed) != 1 || !stackedOnTheRedOf1(at, landed[0], recs[0].World.Trunk) {
+		t.Fatalf("the record lands %+v at 94m, want #1 and #2 on the candidate stacked on the red #1, on the trunk the day opened on", landed)
 	}
 	_, w, _ := recordedWindow(t, recs, replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
 	s := runReplay(w)
