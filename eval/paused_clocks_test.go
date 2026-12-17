@@ -164,3 +164,10 @@ func TestPausedClocksLeaveTheReplayComparedOnClocksThatRunThroughThem(t *testing
 		t.Errorf("ready to landed %v, want 37", *row.WaitP50Minutes)
 	}
 }
+
+func TestPausedClocksATakeOutWhollyUnderAHoldReadsZero(t *testing.T) {
+	hold := "it is labelled hold"
+	recs := heldDay([]heldRead{readyAt(0), waitingAt(0, hold), waitingAt(10, hold), readyAt(20)}, -1, -1)
+	recs[3].Actions = []queue.Action{{Do: "eject", PR: 1, Cause: "culprit"}}
+	wantFields(t, rowFields(t, recs), map[string]float64{"ejected_p90_minutes": 0, "ejected_p90_unpaused_minutes": 20, "paused_minutes": 20})
+}
