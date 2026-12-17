@@ -48,7 +48,6 @@ type plan struct {
 	pushed  []SHA // every build this tick begins
 	pending int   // candidates with no verdict yet, which is what the slots count
 	held    bool  // a round on the trunk's tip found the trunk red
-	wait    bool  // probes are about to say whether candidates stacked on a red one are doomed
 }
 
 // red is a red candidate set aside, with the pull requests it added to its base. The suspects
@@ -297,15 +296,14 @@ func (p *plan) under(b Build) *red {
 }
 
 // stackedOn keeps a candidate stacked on a red one while it may still land it, which is until
-// it fails. Where probes will say within a fraction of a build whether the red is real, the
-// chain waits for them before it goes on beside it.
+// it fails. The chain goes on beside the red at once, without its suspects, while the
+// candidate builds.
 func (p *plan) stackedOn(r *red, b Build) {
 	if b.Verdict == Failure || b.Verdict == Error {
 		p.drop(b)
 		return
 	}
 	r.passed = r.passed || b.Verdict == Success
-	p.wait = p.wait || (b.Verdict == Pending && !r.whole)
 	p.above = append(p.above, b)
 }
 
@@ -603,10 +601,9 @@ func (p *plan) evidence(r *red, j int, whole bool) Build {
 // fill stacks new candidates on the chain while slots are free. While the trunk is red it
 // builds only a pull request labelled as its fix, one a red candidate holds included: stacked
 // on another fix it is a tree no build has tried. It never builds the pull requests of a red
-// candidate again in their order, whatever commits now carry them. It waits while probes are
-// deciding whether a red candidate is real. While a candidate is still building, one that
-// would add fewer pull requests than gather waits for more, or for that build, unless it
-// holds one labelled to go first.
+// candidate again in their order, whatever commits now carry them. While a candidate is still
+// building, one that would add fewer pull requests than gather waits for more, or for that
+// build, unless it holds one labelled to go first.
 func (p *plan) fill() {
 	in := map[int]bool{}
 	for _, m := range p.chain {
@@ -615,9 +612,6 @@ func (p *plan) fill() {
 	free := func(pr PR) bool {
 		why := p.waits[pr.Number]
 		return !in[pr.Number] && (why == "" || why == redTrunk) && (pr.First || !p.held)
-	}
-	if p.wait {
-		return
 	}
 	for p.pending < p.c.Slots {
 		parent, added, held, first := p.prefix(len(p.chain)), 0, len(p.chain), false

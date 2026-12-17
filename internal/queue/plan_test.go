@@ -839,3 +839,111 @@ func TestAPullRequestGitCouldNotMergeWaitsAndTheRestArePlannedWithoutIt(t *testi
 		}
 	}
 }
+
+// redWithAStackedCandidate is a queue with probes whose candidate of #1 failed, with the
+// candidate of #1 and #2 stacked on it still building, and #3 and #4 queued behind them.
+func redWithAStackedCandidate() (World, Config) {
+	now := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
+	one, two := []Member{member(1, "m1")}, []Member{member(1, "m1"), member(2, "m12")}
+	return World{Now: now.Add(12 * time.Minute), Trunk: "trunk", Repo: commits{}, PRs: queuedAt(now, 1, 2, 3, 4),
+			Builds: []Build{
+				{SHA: "m1", Base: "trunk", Chain: one, Verdict: Failure, Pushed: now, Started: now},
+				{SHA: "m12", Base: "trunk", Chain: two, Pushed: now, Started: now},
+			}},
+		Config{Slots: 3, MaxBatch: 1, Probes: true, Timeout: 90 * time.Minute, Recheck: 10 * time.Minute}
+}
+
+// apply is the world after a tick's pushes and notes, with the clock where it was.
+func apply(w World, acts []Action) World {
+	w.Builds, w.PRs = slices.Clone(w.Builds), slices.Clone(w.PRs)
+	for _, a := range acts {
+		switch a.Do {
+		case "push":
+			w.Builds = append(w.Builds, a.Build)
+		case "note":
+			for i := range w.PRs {
+				if w.PRs[i].Number == a.PR {
+					w.PRs[i].Note = a.Text
+				}
+			}
+		}
+	}
+	return w
+}
+
+func candidatesPushed(acts []Action) (pushed [][]int) {
+	for _, a := range acts {
+		if a.Do == "push" && a.Build.Kind == Candidate {
+			var ns []int
+			for _, m := range a.Build.Chain {
+				ns = append(ns, m.Number)
+			}
+			pushed = append(pushed, ns)
+		}
+	}
+	return pushed
+}
+
+// Where rounds are probes, the chain goes on beside a red candidate at once, though a candidate
+// stacked on the red is still building: #2 and #3 are built on the trunk without #1, the red's
+// suspect, and the stacked candidate holds the third slot, so #4 waits.
+func TestTheChainGoesOnBesideARedCandidateAtOnceWhileACandidateStackedOnItBuilds(t *testing.T) {
+	w, cfg := redWithAStackedCandidate()
+	acts := Plan(w, cfg)
+	if pushed := candidatesPushed(acts); fmt.Sprint(pushed) != "[[2] [2 3]]" {
+		t.Errorf("pushed candidates %v, want [[2] [2 3]] beside the red, in the two slots the stacked candidate leaves", pushed)
+	}
+	for _, a := range acts {
+		if a.Do == "push" && a.Build.Kind == Candidate && (a.Build.Base != "trunk" || a.Build.Chain[0].Number == 1) {
+			t.Errorf("pushed %v on %s, want it on the trunk without #1", a.Build.Chain, a.Build.Base)
+		}
+		if a.Do == "eject" || a.Do == "land" {
+			t.Errorf("%s #%d %v while the red's rounds have yet to begin", a.Do, a.PR, a.Members)
+		}
+	}
+}
+
+// The candidate of #2 built beside the red passes while the red's probe and the candidate
+// stacked on it still run, and it lands.
+func TestACandidateBuiltBesideARedLandsWhileTheRedsRoundsStillRun(t *testing.T) {
+	w, cfg := redWithAStackedCandidate()
+	w = apply(w, Plan(w, cfg))
+	w.Now = w.Now.Add(10 * time.Minute)
+	running := 0
+	for i, b := range w.Builds {
+		if b.Kind == Candidate && b.Base == "trunk" && len(b.Chain) == 1 && b.Chain[0].Number == 2 {
+			w.Builds[i].Verdict, w.Builds[i].Started = Success, b.Pushed
+		}
+		if b.Round > 0 && b.Verdict == Pending {
+			running++
+		}
+	}
+	if running == 0 {
+		t.Fatal("the red has no round running")
+	}
+	var landed []string
+	for _, a := range Plan(w, cfg) {
+		switch a.Do {
+		case "land":
+			landed = append(landed, fmt.Sprint(a.Members))
+		case "eject":
+			t.Errorf("ejected #%d with the red's rounds still running", a.PR)
+		}
+	}
+	if want := fmt.Sprint([]Member{member(2, "merge(trunk,2,\"\")")}); fmt.Sprint(landed) != "["+want+"]" {
+		t.Errorf("landed %v, want #2 alone, %s", landed, want)
+	}
+}
+
+// A tick on the world the last one left beside the red does nothing: the candidates beside it
+// are pushed once.
+func TestAWorldUnchangedBesideARedIsPlannedToNothing(t *testing.T) {
+	w, cfg := redWithAStackedCandidate()
+	first := Plan(w, cfg)
+	if pushed := candidatesPushed(first); len(pushed) != 2 {
+		t.Fatalf("the first tick pushed candidates %v, want two beside the red", pushed)
+	}
+	if again := Plan(apply(w, first), cfg); len(again) > 0 {
+		t.Errorf("the unchanged world was planned to %v, want nothing", again)
+	}
+}
