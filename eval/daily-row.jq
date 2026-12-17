@@ -13,6 +13,9 @@ def build_time:
     elif .build_median_all_minutes != null and (.build_median_all_minutes | n1) != (.build_median_minutes | n1) then ", \(.build_median_all_minutes | n1) counting builds that stopped at a failed job"
     else "" end)";
 def ready_row: "| Ready to landed, median / p90 | \(.wait_p50_minutes | n1) / \(.wait_p90_minutes | n1) min (\(.wait_p50 | n2) / \(.wait_p90 | n2) builds of \(build_time)) |";
+def paused_row:
+  if (.paused_pull_requests // 0) == 0 then empty
+  else "| Clocks stopped while a pull request waited on its own review threads or a hold label | \(.paused_pull_requests) pull request\(if .paused_pull_requests == 1 then "" else "s" end), \(.paused_minutes | n1) min taken off\(if (.landed // 0) > 0 and .wait_p50_unpaused_minutes != null then "; left on, ready to landed was \(.wait_p50_unpaused_minutes | n1) / \(.wait_p90_unpaused_minutes | n1) min" else "" end) |" end;
 def held_row: "| Landings held over 30 minutes | \(.queue_added_over_30 | n1) of \(.split_landings) (\(.unsplit_landings) more could not be split) |";
 def first_row:
   if .first_candidate_p90_minutes == null or .first_candidate_over_30 == null then empty
@@ -80,6 +83,7 @@ def over_24_hours($what; $day; $b; $early; breach):
   "|---|---|",
   ($l | ready_row),
   "| Minutes the queue adds, median / p90 / p95 | \($l.queue_added_p50_minutes | n1) / \($l.queue_added_p90_minutes | n1) / \($l.queue_added_p95_minutes | n1) |",
+  ($l | paused_row),
   ($l | held_row, first_row, first_held_row, builds_row(batched_target($repo)), busiest_row($target; true), gap_row, red_row),
   "| Trunk moves no recorded tick planned | \($l.unplanned_trunk_moves | n1)\(if ($l.unplanned_trunk_moves // 0) > 0 then " (a merge outside the queue, or a tick whose record is missing; its landings are not counted)" else "" end) |",
   ($l | thrown_row, dropped_row),
@@ -97,5 +101,5 @@ def over_24_hours($what; $day; $b; $early; breach):
    | "The four hours before the window, \(.from | hm) on \(.from[0:10]) to \(.to | hm) on \(.to[0:10])" as $title
    | "",
      (if .live == null or .live.ticks == 0 then "**\($title)**: no records cover them."
-      elif (.live.landed // 0) == 0 then .live | summary($title; "no landings"), (if (.passing_candidates_thrown_away // 0) > 0 or (.building_candidates_dropped // 0) > 0 then "", "| | |", "|---|---|", thrown_row, dropped_row else empty end)
-      else (.live | summary($title; "no landings"), "", "| | |", "|---|---|", ready_row, held_row, builds_row(null), busiest_row(null; false), gap_row, red_row, thrown_row, dropped_row), (.takeouts | takeouts_row, later_row) end))
+      elif (.live.landed // 0) == 0 then .live | summary($title; "no landings"), (if (.passing_candidates_thrown_away // 0) > 0 or (.building_candidates_dropped // 0) > 0 or (.paused_pull_requests // 0) > 0 then "", "| | |", "|---|---|", paused_row, thrown_row, dropped_row else empty end)
+      else (.live | summary($title; "no landings"), "", "| | |", "|---|---|", ready_row, paused_row, held_row, builds_row(null), busiest_row(null; false), gap_row, red_row, thrown_row, dropped_row), (.takeouts | takeouts_row, later_row) end))

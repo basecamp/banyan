@@ -628,3 +628,36 @@ func TestDailyRowSaysWhenTheReplayLandedThroughARedTrunkNoFixEnded(t *testing.T)
 		})
 	}
 }
+
+func TestDailyRowSaysWhenClocksStoppedOnAPullRequestsOwnWait(t *testing.T) {
+	waits := `,"wait_p50_minutes":20,"wait_p90_minutes":30,"wait_p50_unpaused_minutes":60,"wait_p90_unpaused_minutes":75.04`
+	for _, c := range []struct {
+		name, live, before, line string
+	}{
+		{"one", `,"paused_pull_requests":1,"paused_minutes":40`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 40 min taken off; left on, ready to landed was 60 / 75 min |\n"},
+		{"two", `,"paused_pull_requests":2,"paused_minutes":52.25`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 2 pull requests, 52.3 min taken off; left on, ready to landed was 60 / 75 min |\n"},
+		{"a take-out alone", `,"landed":0,"paused_pull_requests":1,"paused_minutes":20`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 20 min taken off |\n"},
+		{"before the window", `,"paused_pull_requests":0,"paused_minutes":0`, `,"landed":1` + waits + `,"paused_pull_requests":1,"paused_minutes":40`, "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 40 min taken off; left on, ready to landed was 60 / 75 min |\n"},
+		{"a take-out alone before the window", `,"paused_pull_requests":0,"paused_minutes":0`, `,"paused_pull_requests":1,"paused_minutes":20`, "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 20 min taken off |\n"},
+		{"a landing with no unpaused median", `,"landed":1,"wait_p50_unpaused_minutes":null,"paused_pull_requests":1,"paused_minutes":40`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 40 min taken off |\n"},
+		{"none", `,"paused_pull_requests":0,"paused_minutes":0`, "", ""},
+		{"an older row", ``, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := standIns(t)
+			recordBefore(t, dir, "o/app")
+			if status, _ := dailyRow(t, dir, "COMMIT="+strings.Repeat("a", 40), "LIVE="+waits+c.live, "BEFORE_LIVE="+c.before); status != 0 {
+				t.Fatalf("status %d", status)
+			}
+			days, _ := filepath.Glob(filepath.Join(dir, "state", "app", "rows", "*.md"))
+			if len(days) != 1 {
+				t.Fatalf("rows: %v", days)
+			}
+			data, _ := os.ReadFile(days[0])
+			row := string(data)
+			if !strings.Contains(row, c.line) || strings.Count(row, "| Clocks stopped") != min(len(c.line), 1) {
+				t.Fatalf("a row of %s reads:\n%s", c.live, row)
+			}
+		})
+	}
+}

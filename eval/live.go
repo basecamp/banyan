@@ -103,6 +103,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		waits        []time.Duration
 		spans        []time.Duration
 		ejects       []time.Duration
+		paused       = pausesOf(recs)
+		lessPaused   struct{ waits, spans, ejects []time.Duration }
+		pausedOff    = map[int]time.Duration{} // the most one clock of each pull request ending in the window lost to its pauses
 		busy         time.Duration
 		landings     []liveLanding
 		landed       int
@@ -241,7 +244,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 					ejected[[2]any{h.number, h.head}] = true
 					ejectedHeads[h.number] = append(ejectedHeads[h.number], ejection{h.head, rec.World.Trunk})
 					if opts.contains(now) && !ready[h].IsZero() {
-						ejects = append(ejects, now.Sub(ready[h]))
+						off := pausedWithin(paused[h.number], &h, ready[h], now)
+						ejects, lessPaused.ejects = append(ejects, now.Sub(ready[h])), append(lessPaused.ejects, now.Sub(ready[h])-off)
+						pausedOff[h.number] = max(pausedOff[h.number], off)
 					}
 				}
 			case a.Do == "land" && trunks[a.SHA]:
@@ -257,7 +262,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 						h = recordedHead{}
 					}
 					r := ready[h]
-					landings = append(landings, liveLanding{at: now, ready: r, sha: a.SHA, member: headKey{m.Number, m.Head}, record: i})
+					landings = append(landings, liveLanding{at: now, ready: r, sha: a.SHA, member: headKey{m.Number, m.Head}, head: h, record: i})
 					if !opts.contains(now) {
 						continue
 					}
@@ -276,6 +281,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 							since = start
 						}
 						spans = append(spans, now.Sub(since))
+						off, offSince := pausedWithin(paused[m.Number], &h, start, now), pausedWithin(paused[m.Number], nil, since, now)
+						lessPaused.waits, lessPaused.spans = append(lessPaused.waits, now.Sub(start)-off), append(lessPaused.spans, now.Sub(since)-offSince)
+						pausedOff[m.Number] = max(pausedOff[m.Number], off, offSince)
 					}
 					if ejected[[2]any{m.Number, m.Head}] {
 						wrong++
@@ -327,20 +335,11 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			}
 		}
 	}
-	inBuilds := func(ds []time.Duration) []float64 {
-		var xs []float64
-		for _, d := range ds {
-			if unit > 0 {
-				xs = append(xs, d.Minutes()/unit)
-			}
-		}
-		return xs
-	}
-	waitBuilds, spanBuilds := inBuilds(waits), inBuilds(spans)
+	waitBuilds, spanBuilds := inBuilds(waits, unit), inBuilds(spans, unit)
 	sc := Score{Shape: filepath.Base(dir), Config: "live", Landed: landed,
 		WaitP50: percentile(waitBuilds, 50), WaitP90: percentile(waitBuilds, 90),
 		LabelP50: percentile(spanBuilds, 50), LabelP90: percentile(spanBuilds, 90), LabelSlow: slowest(spanBuilds, 20),
-		EjectP90: percentile(inBuilds(ejects), 90), Unchecked: unchecked, Unreadable: unreadable}
+		EjectP90: percentile(inBuilds(ejects, unit), 90), Unchecked: unchecked, Unreadable: unreadable}
 	if landed > 0 {
 		sc.Wrong = 1000 * float64(wrong) / float64(landed)
 		sc.Builds = builds / float64(landed)
@@ -401,7 +400,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		From: opts.from, To: opts.to,
 		Ticks: len(ticks), ContextTicks: len(recs) - len(ticks), Commit: evalRevision(), Landed: landed, busy: busy, BusyMinutes: busy.Minutes(),
 		WholeBuilds: wholeBuilds, WrongEjections: wrong, Unchecked: unchecked, Unreadable: unreadable, EjectionsAsCause: causes,
-		GoodBuilds: sc.Good, NonPassingBuilds: sc.Flaked, liveMeasures: measureLive(recs, opts, landings),
+		GoodBuilds: sc.Good, NonPassingBuilds: sc.Flaked, liveMeasures: measureLive(recs, opts, landings, paused),
 	}
 	if withoutWait > 0 {
 		row.LandingsWithoutAWait = &withoutWait
@@ -437,28 +436,16 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	if len(took[queue.Candidate])+len(took[queue.Check]) > 0 {
 		row.BuildMedianMinutes, row.BuildMedianAllMinutes, row.NoBuildPassed = &unit, &whole, noBuildPassed
 	}
-	if len(waits) > 0 {
-		row.WaitP50Minutes, row.WaitP90Minutes = number(sc.WaitP50*unit), number(sc.WaitP90*unit)
-		row.LabelledP50Minutes, row.LabelledP90Minutes, row.LabelledSlowest20thMinutes = number(sc.LabelP50*unit), number(sc.LabelP90*unit), number(sc.LabelSlow*unit)
-		if unit > 0 {
-			row.WaitP50, row.WaitP90 = number(sc.WaitP50), number(sc.WaitP90)
-			row.LabelledP50, row.LabelledP90, row.LabelledSlowest20th = number(sc.LabelP50), number(sc.LabelP90), number(sc.LabelSlow)
-		} else {
-			row.WaitP50Minutes, row.WaitP90Minutes = durationQuantile(waits, 50), durationQuantile(waits, 90)
-			row.LabelledP50Minutes, row.LabelledP90Minutes = durationQuantile(spans, 50), durationQuantile(spans, 90)
-			var minutes []float64
-			for _, d := range spans {
-				minutes = append(minutes, d.Minutes())
-			}
-			row.LabelledSlowest20thMinutes = number(slowest(minutes, 20))
+	row.liveClocks = readClocks(lessPaused.waits, lessPaused.spans, lessPaused.ejects, unit)
+	row.unpausedClocks = readClocks(waits, spans, ejects, unit).unpaused()
+	var offAll time.Duration
+	for _, off := range pausedOff {
+		if off > 0 {
+			row.PausedPullRequests++
+			offAll += off
 		}
 	}
-	if len(ejects) > 0 {
-		row.EjectedP90Minutes = durationQuantile(ejects, 90)
-		if unit > 0 {
-			row.EjectedP90 = number(sc.EjectP90)
-		}
-	}
+	row.PausedMinutes = offAll.Minutes()
 	if landed > 0 {
 		row.WrongPer1000 = number(sc.Wrong)
 		if unit > 0 || !hasProbe {
@@ -473,6 +460,48 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		row.LandingsPerHour = number(sc.PerHour)
 	}
 	return sc, win, row, nil
+}
+
+func inBuilds(ds []time.Duration, unit float64) []float64 {
+	var xs []float64
+	for _, d := range ds {
+		if unit > 0 {
+			xs = append(xs, d.Minutes()/unit)
+		}
+	}
+	return xs
+}
+
+// readClocks gives a window's ready to landed, labelled to landed and take-out clocks in minutes,
+// and in build times where a build time was read.
+func readClocks(waits, spans, ejects []time.Duration, unit float64) liveClocks {
+	var c liveClocks
+	if len(waits) > 0 {
+		wait, span := inBuilds(waits, unit), inBuilds(spans, unit)
+		waitP50, waitP90 := percentile(wait, 50), percentile(wait, 90)
+		labelP50, labelP90, labelSlow := percentile(span, 50), percentile(span, 90), slowest(span, 20)
+		c.WaitP50Minutes, c.WaitP90Minutes = number(waitP50*unit), number(waitP90*unit)
+		c.LabelledP50Minutes, c.LabelledP90Minutes, c.LabelledSlowest20thMinutes = number(labelP50*unit), number(labelP90*unit), number(labelSlow*unit)
+		if unit > 0 {
+			c.WaitP50, c.WaitP90 = number(waitP50), number(waitP90)
+			c.LabelledP50, c.LabelledP90, c.LabelledSlowest20th = number(labelP50), number(labelP90), number(labelSlow)
+		} else {
+			c.WaitP50Minutes, c.WaitP90Minutes = durationQuantile(waits, 50), durationQuantile(waits, 90)
+			c.LabelledP50Minutes, c.LabelledP90Minutes = durationQuantile(spans, 50), durationQuantile(spans, 90)
+			var minutes []float64
+			for _, d := range spans {
+				minutes = append(minutes, d.Minutes())
+			}
+			c.LabelledSlowest20thMinutes = number(slowest(minutes, 20))
+		}
+	}
+	if len(ejects) > 0 {
+		c.EjectedP90Minutes = durationQuantile(ejects, 90)
+		if unit > 0 {
+			c.EjectedP90 = number(percentile(inBuilds(ejects, unit), 90))
+		}
+	}
+	return c
 }
 
 // unrecordedStretch is the longest time between two recorded ticks that still times a build
