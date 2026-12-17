@@ -61,6 +61,8 @@ type liveRow struct {
 	LandedOnBuildsStandingAtOpen     *int       `json:"landed_on_builds_standing_at_open,omitempty"`
 	UnconfirmedLandingPlans          *int       `json:"unconfirmed_landing_plans,omitempty"`
 	BuildMedianMinutes               *float64   `json:"build_median_minutes"`
+	BuildMedianAllMinutes            *float64   `json:"build_median_all_minutes,omitempty"`
+	NoBuildPassed                    bool       `json:"no_build_passed,omitempty"`
 	WaitP50                          *float64   `json:"wait_p50"`
 	WaitP90                          *float64   `json:"wait_p90"`
 	WaitP50Minutes                   *float64   `json:"wait_p50_minutes"`
