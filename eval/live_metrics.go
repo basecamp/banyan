@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/basecamp/banyan/internal/queue"
@@ -63,35 +64,66 @@ type liveRow struct {
 	BuildMedianMinutes               *float64   `json:"build_median_minutes"`
 	BuildMedianAllMinutes            *float64   `json:"build_median_all_minutes,omitempty"`
 	NoBuildPassed                    bool       `json:"no_build_passed,omitempty"`
-	WaitP50                          *float64   `json:"wait_p50"`
-	WaitP90                          *float64   `json:"wait_p90"`
-	WaitP50Minutes                   *float64   `json:"wait_p50_minutes"`
-	WaitP90Minutes                   *float64   `json:"wait_p90_minutes"`
-	LabelledP50                      *float64   `json:"labelled_p50"`
-	LabelledP90                      *float64   `json:"labelled_p90"`
-	LabelledSlowest20th              *float64   `json:"labelled_slowest_20th"`
-	LabelledP50Minutes               *float64   `json:"labelled_p50_minutes"`
-	LabelledP90Minutes               *float64   `json:"labelled_p90_minutes"`
-	LabelledSlowest20thMinutes       *float64   `json:"labelled_slowest_20th_minutes"`
-	EjectedP90                       *float64   `json:"ejected_p90"`
-	EjectedP90Minutes                *float64   `json:"ejected_p90_minutes"`
-	BuildsPerLanding                 *float64   `json:"builds_per_landing"`
-	LonePushesOntoAnIdleQueue        int        `json:"lone_pushes_onto_an_idle_queue"`
-	LandingsOfLonePushes             int        `json:"landings_of_lone_pushes"`
-	BuildsPerLandingWithoutLone      *float64   `json:"builds_per_landing_without_lone_pushes"`
-	LandingsPerHour                  *float64   `json:"landings_per_hour"`
-	WrongEjections                   int        `json:"wrong_ejections"`
-	WrongPer1000                     *float64   `json:"wrong_per_1000"`
-	Unchecked                        int        `json:"unchecked"`
-	Unreadable                       int        `json:"unreadable"`
-	GoodBuilds                       int        `json:"good_builds"`
-	NonPassingBuilds                 int        `json:"non_passing_builds"`
-	EjectionsAsCause                 int        `json:"ejections_as_cause"`
+	liveClocks
+	unpausedClocks
+	PausedPullRequests          int      `json:"paused_pull_requests"`
+	PausedMinutes               float64  `json:"paused_minutes"`
+	BuildsPerLanding            *float64 `json:"builds_per_landing"`
+	LonePushesOntoAnIdleQueue   int      `json:"lone_pushes_onto_an_idle_queue"`
+	LandingsOfLonePushes        int      `json:"landings_of_lone_pushes"`
+	BuildsPerLandingWithoutLone *float64 `json:"builds_per_landing_without_lone_pushes"`
+	LandingsPerHour             *float64 `json:"landings_per_hour"`
+	WrongEjections              int      `json:"wrong_ejections"`
+	WrongPer1000                *float64 `json:"wrong_per_1000"`
+	Unchecked                   int      `json:"unchecked"`
+	Unreadable                  int      `json:"unreadable"`
+	GoodBuilds                  int      `json:"good_builds"`
+	NonPassingBuilds            int      `json:"non_passing_builds"`
+	EjectionsAsCause            int      `json:"ejections_as_cause"`
 	liveMeasures
 	Perturbed string          `json:"perturbed,omitempty"`
 	Simulated *liveComparison `json:"simulated,omitempty"`
 	OverLive  *liveComparison `json:"over_live,omitempty"`
 	busy      time.Duration
+}
+
+// liveClocks are the row's ready to landed, labelled to landed and take-out clocks, less the
+// minutes each pull request waited on its own review threads or a hold label.
+type liveClocks struct {
+	WaitP50                    *float64 `json:"wait_p50"`
+	WaitP90                    *float64 `json:"wait_p90"`
+	WaitP50Minutes             *float64 `json:"wait_p50_minutes"`
+	WaitP90Minutes             *float64 `json:"wait_p90_minutes"`
+	LabelledP50                *float64 `json:"labelled_p50"`
+	LabelledP90                *float64 `json:"labelled_p90"`
+	LabelledSlowest20th        *float64 `json:"labelled_slowest_20th"`
+	LabelledP50Minutes         *float64 `json:"labelled_p50_minutes"`
+	LabelledP90Minutes         *float64 `json:"labelled_p90_minutes"`
+	LabelledSlowest20thMinutes *float64 `json:"labelled_slowest_20th_minutes"`
+	EjectedP90                 *float64 `json:"ejected_p90"`
+	EjectedP90Minutes          *float64 `json:"ejected_p90_minutes"`
+}
+
+// unpausedClocks are the same clocks run through those waits, as the simulator runs its own, so
+// the replay is set against these.
+type unpausedClocks struct {
+	WaitP50Unpaused                    *float64 `json:"wait_p50_unpaused"`
+	WaitP90Unpaused                    *float64 `json:"wait_p90_unpaused"`
+	WaitP50UnpausedMinutes             *float64 `json:"wait_p50_unpaused_minutes"`
+	WaitP90UnpausedMinutes             *float64 `json:"wait_p90_unpaused_minutes"`
+	LabelledP50Unpaused                *float64 `json:"labelled_p50_unpaused"`
+	LabelledP90Unpaused                *float64 `json:"labelled_p90_unpaused"`
+	LabelledSlowest20thUnpaused        *float64 `json:"labelled_slowest_20th_unpaused"`
+	LabelledP50UnpausedMinutes         *float64 `json:"labelled_p50_unpaused_minutes"`
+	LabelledP90UnpausedMinutes         *float64 `json:"labelled_p90_unpaused_minutes"`
+	LabelledSlowest20thUnpausedMinutes *float64 `json:"labelled_slowest_20th_unpaused_minutes"`
+	EjectedP90Unpaused                 *float64 `json:"ejected_p90_unpaused"`
+	EjectedP90UnpausedMinutes          *float64 `json:"ejected_p90_unpaused_minutes"`
+}
+
+func (c liveClocks) unpaused() unpausedClocks {
+	return unpausedClocks{c.WaitP50, c.WaitP90, c.WaitP50Minutes, c.WaitP90Minutes, c.LabelledP50, c.LabelledP90, c.LabelledSlowest20th,
+		c.LabelledP50Minutes, c.LabelledP90Minutes, c.LabelledSlowest20thMinutes, c.EjectedP90, c.EjectedP90Minutes}
 }
 
 type liveComparison struct {
@@ -187,30 +219,37 @@ func compared(a queue.Action) string {
 }
 
 type liveMeasures struct {
-	SplitLandings                int        `json:"split_landings"`
-	UnsplitLandings              int        `json:"unsplit_landings"`
-	QueueAddedP50Minutes         *float64   `json:"queue_added_p50_minutes"`
-	QueueAddedP90Minutes         *float64   `json:"queue_added_p90_minutes"`
-	QueueAddedP95Minutes         *float64   `json:"queue_added_p95_minutes"`
-	QueueAddedSumMinutes         *float64   `json:"queue_added_sum_minutes"`
-	QueueAddedOver30             int        `json:"queue_added_over_30"`
-	QueueAddedOver30SumMinutes   *float64   `json:"queue_added_over_30_sum_minutes"`
-	FirstCandidateP90Minutes     *float64   `json:"first_candidate_p90_minutes"`
-	FirstCandidateOver30         int        `json:"first_candidate_over_30"`
-	HeldFirstWaited              int        `json:"held_first_waited"`
-	HeldFirstFailed              int        `json:"held_first_failed"`
-	HeldFirstDropped             int        `json:"held_first_dropped"`
-	HeldFirstPassed              int        `json:"held_first_passed"`
-	HeldFirstOvertaken           int        `json:"held_first_overtaken"`
-	HeldFirstOther               int        `json:"held_first_other"`
-	LandingBuildMedianMinutes    *float64   `json:"landing_build_median_minutes"`
-	SplitReadyToLandedP50Minutes *float64   `json:"split_ready_to_landed_p50_minutes"`
-	SplitReadyToLandedP90Minutes *float64   `json:"split_ready_to_landed_p90_minutes"`
-	ReadyGaps                    int        `json:"ready_gaps"`
-	LongestReadyGapMinutes       *float64   `json:"longest_ready_gap_minutes"`
-	LongestReadyGapFrom          *time.Time `json:"longest_ready_gap_from"`
-	LongestReadyGapTo            *time.Time `json:"longest_ready_gap_to"`
-	ReadyGapsOver90              int        `json:"ready_gaps_over_90"`
+	SplitLandings              int      `json:"split_landings"`
+	UnsplitLandings            int      `json:"unsplit_landings"`
+	QueueAddedP50Minutes       *float64 `json:"queue_added_p50_minutes"`
+	QueueAddedP90Minutes       *float64 `json:"queue_added_p90_minutes"`
+	QueueAddedP95Minutes       *float64 `json:"queue_added_p95_minutes"`
+	QueueAddedSumMinutes       *float64 `json:"queue_added_sum_minutes"`
+	QueueAddedOver30           int      `json:"queue_added_over_30"`
+	QueueAddedOver30SumMinutes *float64 `json:"queue_added_over_30_sum_minutes"`
+	// The queue-added clock run through the waits that stop it, as the simulator runs its own.
+	QueueAddedP50UnpausedMinutes       *float64   `json:"queue_added_p50_unpaused_minutes"`
+	QueueAddedP90UnpausedMinutes       *float64   `json:"queue_added_p90_unpaused_minutes"`
+	QueueAddedP95UnpausedMinutes       *float64   `json:"queue_added_p95_unpaused_minutes"`
+	QueueAddedSumUnpausedMinutes       *float64   `json:"queue_added_sum_unpaused_minutes"`
+	QueueAddedOver30Unpaused           int        `json:"queue_added_over_30_unpaused"`
+	QueueAddedOver30SumUnpausedMinutes *float64   `json:"queue_added_over_30_sum_unpaused_minutes"`
+	FirstCandidateP90Minutes           *float64   `json:"first_candidate_p90_minutes"`
+	FirstCandidateOver30               int        `json:"first_candidate_over_30"`
+	HeldFirstWaited                    int        `json:"held_first_waited"`
+	HeldFirstFailed                    int        `json:"held_first_failed"`
+	HeldFirstDropped                   int        `json:"held_first_dropped"`
+	HeldFirstPassed                    int        `json:"held_first_passed"`
+	HeldFirstOvertaken                 int        `json:"held_first_overtaken"`
+	HeldFirstOther                     int        `json:"held_first_other"`
+	LandingBuildMedianMinutes          *float64   `json:"landing_build_median_minutes"`
+	SplitReadyToLandedP50Minutes       *float64   `json:"split_ready_to_landed_p50_minutes"`
+	SplitReadyToLandedP90Minutes       *float64   `json:"split_ready_to_landed_p90_minutes"`
+	ReadyGaps                          int        `json:"ready_gaps"`
+	LongestReadyGapMinutes             *float64   `json:"longest_ready_gap_minutes"`
+	LongestReadyGapFrom                *time.Time `json:"longest_ready_gap_from"`
+	LongestReadyGapTo                  *time.Time `json:"longest_ready_gap_to"`
+	ReadyGapsOver90                    int        `json:"ready_gaps_over_90"`
 	// BusiestHourLandings is the most landings in the window in 60 minutes from one of them.
 	// BacklogLongestMinutes is the longest run of records in the window, none more than 10
 	// minutes after the one before, after whose own actions a pull request that could be built
@@ -256,11 +295,13 @@ type liveLanding struct {
 	at, ready time.Time
 	sha       queue.SHA
 	member    headKey
-	record    int // the index of the record that planned it
+	head      recordedHead // the queued head whose ready clock it stops
+	record    int          // the index of the record that planned it
 }
 
 type landingParts struct {
 	added, build, toLand, total float64
+	paused                      float64 // the minutes of added under a pause
 	landing                     liveLanding
 }
 
@@ -281,7 +322,7 @@ func (opts liveOptions) context() liveOptions {
 }
 
 // splitLive splits counted landings only when all of their clocks are known and ordered.
-func splitLive(recs []queue.Recording, landings []liveLanding, opts liveOptions) ([]landingParts, int) {
+func splitLive(recs []queue.Recording, landings []liveLanding, opts liveOptions, paused map[int][]pause) ([]landingParts, int) {
 	pushes, verdicts := pushTimes(recs), map[queue.SHA]time.Time{}
 	for _, rec := range recs {
 		for _, b := range rec.World.Builds {
@@ -305,7 +346,7 @@ func splitLive(recs []queue.Recording, landings []liveLanding, opts liveOptions)
 			skipped++
 			continue
 		}
-		rows = append(rows, landingParts{p.Sub(r).Minutes(), v.Sub(p).Minutes(), end.Sub(v).Minutes(), end.Sub(r).Minutes(), l})
+		rows = append(rows, landingParts{p.Sub(r).Minutes(), v.Sub(p).Minutes(), end.Sub(v).Minutes(), end.Sub(r).Minutes(), pausedWithin(paused[l.head.number], &l.head, r, p).Minutes(), l})
 	}
 	return rows, skipped
 }
@@ -328,8 +369,8 @@ func pushTimes(recs []queue.Recording) map[queue.SHA]time.Time {
 	return pushes
 }
 
-func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLanding) liveMeasures {
-	rows, skipped := splitLive(recs, landings, opts)
+func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLanding, paused map[int][]pause) liveMeasures {
+	rows, skipped := splitLive(recs, landings, opts, paused)
 	m := liveMeasures{SplitLandings: len(rows), UnsplitLandings: skipped,
 		BusiestHourLandings: busiestHour(landings, opts), BacklogLongestMinutes: longestBacklog(recs, opts).Minutes()}
 	planned := map[queue.SHA]bool{}
@@ -412,25 +453,29 @@ func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLandin
 		}
 	}
 	m.DroppedMembersStillQueued = len(stillQueued)
-	var added, build, total []float64
+	var added, unpaused, build, total []float64
 	for _, r := range rows {
-		added, build, total = append(added, r.added), append(build, r.build), append(total, r.total)
+		added, unpaused, build, total = append(added, r.added-r.paused), append(unpaused, r.added), append(build, r.build), append(total, r.total)
 	}
-	slices.Sort(added)
-	var sum, over30 float64
-	for _, a := range added {
-		sum += a
-		if a > 30 {
-			m.QueueAddedOver30++
-			over30 += a
+	queueAdded := func(added []float64) (p50, p90, p95, sum *float64, over30 int, over30Sum *float64) {
+		slices.Sort(added)
+		var all, over float64
+		for _, a := range added {
+			all += a
+			if a > 30 {
+				over30++
+				over += a
+			}
 		}
+		if len(added) > 0 {
+			sum, over30Sum = number(all), number(over)
+		}
+		return median(added), quantile(added, 90), quantile(added, 95), sum, over30, over30Sum
 	}
-	m.QueueAddedP50Minutes, m.QueueAddedP90Minutes, m.QueueAddedP95Minutes = median(added), quantile(added, 90), quantile(added, 95)
+	m.QueueAddedP50Minutes, m.QueueAddedP90Minutes, m.QueueAddedP95Minutes, m.QueueAddedSumMinutes, m.QueueAddedOver30, m.QueueAddedOver30SumMinutes = queueAdded(added)
+	m.QueueAddedP50UnpausedMinutes, m.QueueAddedP90UnpausedMinutes, m.QueueAddedP95UnpausedMinutes, m.QueueAddedSumUnpausedMinutes, m.QueueAddedOver30Unpaused, m.QueueAddedOver30SumUnpausedMinutes = queueAdded(unpaused)
 	m.LandingBuildMedianMinutes = median(build)
 	m.SplitReadyToLandedP50Minutes, m.SplitReadyToLandedP90Minutes = median(total), quantile(total, 90)
-	if len(rows) > 0 {
-		m.QueueAddedSumMinutes, m.QueueAddedOver30SumMinutes = number(sum), number(over30)
-	}
 	reads := readCandidates(recs)
 	var firsts []float64
 	for _, r := range rows {
@@ -439,7 +484,7 @@ func measureLive(recs []queue.Recording, opts liveOptions, landings []liveLandin
 		if minutes > 30 {
 			m.FirstCandidateOver30++
 		}
-		if r.added <= 30 {
+		if r.added-r.paused <= 30 {
 			continue
 		}
 		red, wasRed := reads.red[first]
@@ -800,6 +845,59 @@ func waitsOnTheQueue(pr queue.PR) bool {
 
 const trunkConflict = "waits: it conflicts with the trunk"
 
+// A pause is the stretch between two consecutive records that both hold a pull request, where the
+// earlier read it waiting on its own review threads or a hold label a person set. Its minutes come
+// off that pull request's clocks; no other wait stops them.
+type pause struct {
+	head     recordedHead // the queued head the earlier record read
+	from, to time.Time
+}
+
+// pausesOf gives each pull request's pauses in the order the records run, which never overlap.
+func pausesOf(recs []queue.Recording) map[int][]pause {
+	pauses := map[int][]pause{}
+	for i := 1; i < len(recs); i++ {
+		from, to := recs[i-1].World.Now, recs[i].World.Now
+		held := map[int]recordedHead{}
+		for _, pr := range recs[i-1].World.PRs {
+			if ownWait(pr.Wait) {
+				held[pr.Number] = recordedHead{pr.Number, pr.Head, pr.Queued}
+			}
+		}
+		for _, pr := range recs[i].World.PRs {
+			if h, ok := held[pr.Number]; ok && to.After(from) {
+				pauses[pr.Number] = append(pauses[pr.Number], pause{h, from, to})
+			}
+		}
+	}
+	return pauses
+}
+
+// ownWait says a pull request waits on its own unresolved review threads, or on more threads
+// than the queue reads, or on a hold label, as the engine words each.
+func ownWait(wait string) bool {
+	return strings.HasPrefix(wait, "it is labelled ") || strings.HasSuffix(wait, " review threads are unresolved") || wait == "it has more review threads than the queue reads"
+}
+
+// pausedWithin is how much of from to to falls in the pauses of one queued head, or of any head
+// where head is nil. It is never more than to less from.
+func pausedWithin(pauses []pause, head *recordedHead, from, to time.Time) time.Duration {
+	var off time.Duration
+	for _, p := range pauses {
+		start, end := p.from, p.to
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(to) {
+			end = to
+		}
+		if (head == nil || p.head == *head) && end.After(start) {
+			off += end.Sub(start)
+		}
+	}
+	return off
+}
+
 func number(x float64) *float64 { return &x }
 
 func timeValue(at time.Time) *time.Time {
@@ -878,9 +976,13 @@ func printLive(sc Score, row liveRow) {
 	whole := *row.BuildMedianMinutes
 	fmt.Printf("%d ticks over %s with something queued; a whole build took %.1f min at the median, as the ticks saw it\n",
 		row.Ticks, row.busy.Round(time.Minute), whole)
-	fmt.Printf("ready to landed: %.0f min at the median, %.0f at p90\n", sc.WaitP50*whole, sc.WaitP90*whole)
+	minutes := func(x *float64) float64 { return *cmp.Or(x, number(0)) }
+	fmt.Printf("ready to landed: %.0f min at the median, %.0f at p90\n", minutes(row.WaitP50Minutes), minutes(row.WaitP90Minutes))
 	fmt.Printf("labelled to landed: %.0f min at the median, %.0f at p90, %.0f at the mean of the slowest twentieth\n",
-		sc.LabelP50*whole, sc.LabelP90*whole, sc.LabelSlow*whole)
+		minutes(row.LabelledP50Minutes), minutes(row.LabelledP90Minutes), minutes(row.LabelledSlowest20thMinutes))
+	if row.PausedPullRequests > 0 {
+		fmt.Printf("clocks stopped while a pull request waited on its own review threads or a hold label: %d pull requests, %.0f min\n", row.PausedPullRequests, row.PausedMinutes)
+	}
 	fmt.Printf("wrong ejections: %d in %d landings (%.2f per 1,000)", row.WrongEjections, sc.Landed, sc.Wrong)
 	if sc.Unchecked > 0 {
 		fmt.Printf(", %d at a newer head unchecked", sc.Unchecked)
@@ -942,12 +1044,12 @@ func runLive(dir, clone, like, from, to string, rowOnly bool, perturb string) er
 		sim, comparison := win.simulate(*shape, sc)
 		simulated, row.Simulated = &sim, &comparison
 		row.OverLive = &liveComparison{
-			Landed: fractionOver(row.Simulated.Landed, number(float64(row.Landed))), WaitP50: fractionOver(row.Simulated.WaitP50, row.WaitP50),
-			WaitP90: fractionOver(row.Simulated.WaitP90, row.WaitP90), BuildsPerLanding: fractionOver(row.Simulated.BuildsPerLanding, row.BuildsPerLanding),
+			Landed: fractionOver(row.Simulated.Landed, number(float64(row.Landed))), WaitP50: fractionOver(row.Simulated.WaitP50, row.WaitP50Unpaused),
+			WaitP90: fractionOver(row.Simulated.WaitP90, row.WaitP90Unpaused), BuildsPerLanding: fractionOver(row.Simulated.BuildsPerLanding, row.BuildsPerLanding),
 		}
 		if win.stop > 0 {
-			row.OverLive.WaitP50 = fractionOver(row.Simulated.WaitP50Minutes, row.WaitP50Minutes)
-			row.OverLive.WaitP90 = fractionOver(row.Simulated.WaitP90Minutes, row.WaitP90Minutes)
+			row.OverLive.WaitP50 = fractionOver(row.Simulated.WaitP50Minutes, row.WaitP50UnpausedMinutes)
+			row.OverLive.WaitP90 = fractionOver(row.Simulated.WaitP90Minutes, row.WaitP90UnpausedMinutes)
 		}
 	} else if shape != nil {
 		row.Simulated, row.OverLive = &liveComparison{}, &liveComparison{}
