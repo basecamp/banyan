@@ -66,20 +66,23 @@ type liveRow struct {
 	NoBuildPassed                    bool       `json:"no_build_passed,omitempty"`
 	liveClocks
 	unpausedClocks
-	PausedPullRequests          int      `json:"paused_pull_requests"`
-	PausedMinutes               float64  `json:"paused_minutes"`
-	BuildsPerLanding            *float64 `json:"builds_per_landing"`
-	LonePushesOntoAnIdleQueue   int      `json:"lone_pushes_onto_an_idle_queue"`
-	LandingsOfLonePushes        int      `json:"landings_of_lone_pushes"`
-	BuildsPerLandingWithoutLone *float64 `json:"builds_per_landing_without_lone_pushes"`
-	LandingsPerHour             *float64 `json:"landings_per_hour"`
-	WrongEjections              int      `json:"wrong_ejections"`
-	WrongPer1000                *float64 `json:"wrong_per_1000"`
-	Unchecked                   int      `json:"unchecked"`
-	Unreadable                  int      `json:"unreadable"`
-	GoodBuilds                  int      `json:"good_builds"`
-	NonPassingBuilds            int      `json:"non_passing_builds"`
-	EjectionsAsCause            int      `json:"ejections_as_cause"`
+	PausedPullRequests             int      `json:"paused_pull_requests"`
+	PausedMinutes                  float64  `json:"paused_minutes"`
+	BuildsPerLanding               *float64 `json:"builds_per_landing"`
+	LonePushesOntoAnIdleQueue      int      `json:"lone_pushes_onto_an_idle_queue"`
+	LandingsOfLonePushes           int      `json:"landings_of_lone_pushes"`
+	BuildsPerLandingWithoutLone    *float64 `json:"builds_per_landing_without_lone_pushes"`
+	BuildsDeletedUnanswered        int      `json:"builds_deleted_before_they_answered"`
+	ProbesDeletedUnanswered        int      `json:"probes_deleted_before_they_answered"`
+	BuildsPerLandingWithoutDeleted *float64 `json:"builds_per_landing_without_builds_deleted_before_they_answered"`
+	LandingsPerHour                *float64 `json:"landings_per_hour"`
+	WrongEjections                 int      `json:"wrong_ejections"`
+	WrongPer1000                   *float64 `json:"wrong_per_1000"`
+	Unchecked                      int      `json:"unchecked"`
+	Unreadable                     int      `json:"unreadable"`
+	GoodBuilds                     int      `json:"good_builds"`
+	NonPassingBuilds               int      `json:"non_passing_builds"`
+	EjectionsAsCause               int      `json:"ejections_as_cause"`
 	liveMeasures
 	Perturbed string          `json:"perturbed,omitempty"`
 	Simulated *liveComparison `json:"simulated,omitempty"`

@@ -117,6 +117,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		errored      int
 		lone         = map[queue.SHA]bool{} // judged at the push that first sets a commit's push time
 		landedOn     = map[queue.SHA]int{}
+		unanswered   = map[queue.SHA]bool{} // deleted in the window before a verdict was read for it
 	)
 	for _, rec := range recs {
 		trunks[rec.World.Trunk] = true
@@ -215,6 +216,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			if before[a.SHA] || before[a.Build.SHA] {
 				continue
 			}
+			if _, read := answered[a.SHA]; a.Do == "delete" && !read && opts.contains(now) && !pastTimeout(rec, a.SHA, pushTimes[a.SHA]) {
+				unanswered[a.SHA] = true
+			}
 			switch {
 			case a.Do == "push":
 				pushed[a.Build.SHA] = a.Build
@@ -312,6 +316,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	}
 	builds, hasProbe := 0.0, false
 	wholeBuilds, lonePushed, loneLanded := 0, 0, 0
+	gone, goneBuilds, goneProbes := 0.0, 0, 0
 	for _, sha := range slices.Sorted(maps.Keys(pushed)) {
 		b := pushed[sha]
 		if !opts.contains(pushTimes[sha]) {
@@ -325,10 +330,20 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 					probe = unit
 				}
 				builds += probe / unit
+				if unanswered[sha] {
+					gone += probe / unit
+				}
+			}
+			if unanswered[sha] {
+				goneProbes++
 			}
 		} else {
 			builds++
 			wholeBuilds++
+			if unanswered[sha] {
+				gone++
+				goneBuilds++
+			}
 			if lone[sha] {
 				lonePushed++
 				loneLanded += landedOn[sha]
@@ -453,9 +468,11 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			if landed > loneLanded {
 				row.BuildsPerLandingWithoutLone = number((builds - float64(lonePushed)) / float64(landed-loneLanded))
 			}
+			row.BuildsPerLandingWithoutDeleted = number((builds - gone) / float64(landed))
 		}
 	}
 	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = lonePushed, loneLanded
+	row.BuildsDeletedUnanswered, row.ProbesDeletedUnanswered = goneBuilds, goneProbes
 	if busy > 0 {
 		row.LandingsPerHour = number(sc.PerHour)
 	}
@@ -729,6 +746,17 @@ func planAgain(path string) error {
 type overtakenBuild struct {
 	kind queue.Kind
 	timedBuild
+}
+
+// pastTimeout says whether a record finds a build pending longer than its timeout, which the
+// engine reads as an error.
+func pastTimeout(rec queue.Recording, sha queue.SHA, pushed time.Time) bool {
+	for _, b := range rec.World.Builds {
+		if b.SHA == sha {
+			pushed = cmp.Or(b.Pushed, pushed)
+		}
+	}
+	return rec.Config.Timeout > 0 && !pushed.IsZero() && rec.World.Now.Sub(pushed) > rec.Config.Timeout
 }
 
 // buildingOnLandedChain says whether the record plans to delete a candidate still building, not
