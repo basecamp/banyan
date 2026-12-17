@@ -623,18 +623,26 @@ func stackedJustBeforeTheRedIsRead(t *testing.T) Case {
 	return Case{}
 }
 
-func TestACandidateStackedJustBeforeTheRedIsReadStallsWhereRoundsAreBatched(t *testing.T) {
+func TestACandidateStackedJustBeforeTheRedIsReadWaitsNoLongerWhereRoundsAreProbes(t *testing.T) {
 	c := stackedJustBeforeTheRedIsRead(t)
+	if c.Open {
+		t.Fatal("the case is marked open")
+	}
+	whole := 0.0
 	for _, cfg := range caseConfigs() {
-		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, longestStall(c, cfg))
+		if !cfg.Probes {
+			whole = max(whole, longestStall(c, cfg))
+		}
 	}
-	m := mutant{plan: queue.Plan, verify: queue.Verify}
-	wrong := c.play(m, challenger["hey-native-apps"])
-	if len(wrong) != 1 || !strings.HasPrefix(wrong[0], "a pull request waited ") || !strings.HasSuffix(wrong[0], fmt.Sprintf("with nothing landing, where %d are allowed", c.Stalled)) {
-		t.Errorf("at the batched setting the case reads %q, want only the stall", wrong)
-	}
-	for _, w := range c.play(m, challenger["hey2"]) {
-		t.Errorf("at the unbatched setting: %s", w)
+	for _, cfg := range caseConfigs() {
+		minutes := longestStall(c, cfg)
+		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
+		if cfg.Probes && minutes > whole {
+			t.Errorf("%d slots of %d, probes: %g minutes with nothing landing, past the %g where rounds are whole builds", cfg.Slots, cfg.MaxBatch, minutes, whole)
+		}
+		for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
+			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+		}
 	}
 }
 
