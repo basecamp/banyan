@@ -451,7 +451,7 @@ func (n Names) pull(node pullNode) Pull {
 	}
 	switch open := 0; {
 	case labels[n.Hold]:
-		p.Wait = "it is labelled " + n.Hold
+		p.Wait = queue.HeldWait(n.Hold)
 	case node.IsDraft:
 		p.Wait = "it is a draft"
 	case node.BaseRefName != n.Trunk:
@@ -467,10 +467,10 @@ func (n Names) pull(node pullNode) Pull {
 			}
 		}
 		if open > 0 {
-			p.Wait = fmt.Sprintf("%d review threads are unresolved", open)
+			p.Wait = queue.ThreadsWait(open)
 		} else if node.ReviewThreads.TotalCount > len(node.ReviewThreads.Nodes) {
 			// One past the page read may be unresolved, so it waits rather than lands unread.
-			p.Wait = "it has more review threads than the queue reads"
+			p.Wait = queue.MoreThreadsWait
 		}
 	}
 	return p

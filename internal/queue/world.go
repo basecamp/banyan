@@ -4,7 +4,10 @@
 // the same world always gives the same actions, and a recorded world replays exactly.
 package queue
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // SHA names a commit.
 type SHA = string
@@ -145,6 +148,14 @@ func (u Unmerged) Unwrap() error { return u.Err }
 
 // UnmergeableWait is why a pull request git could not merge waits.
 const UnmergeableWait = "git could not merge it"
+
+// MoreThreadsWait, HeldWait and ThreadsWait are the waits a pull request's own people set: more
+// review threads than the queue reads, a hold label, and review threads left unresolved.
+const MoreThreadsWait = "it has more review threads than the queue reads"
+
+func HeldWait(label string) string { return "it is labelled " + label }
+
+func ThreadsWait(unresolved int) string { return strconv.Itoa(unresolved) + " review threads are unresolved" }
 
 // World is everything a tick reads.
 type World struct {

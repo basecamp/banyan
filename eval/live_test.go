@@ -522,7 +522,7 @@ func TestLiveSplitsALanding(t *testing.T) {
 	dir := writeLive(t, recs)
 	landing := liveLanding{at: at(32), ready: at(-10), sha: "last"}
 	parts, skipped := splitLive(recs, []liveLanding{landing}, liveOptions{}, nil)
-	want := []landingParts{{added: 30, build: 10, toLand: 2, total: 42, landing: landing}}
+	want := []landingParts{{added: 30, build: 10, toLand: 2, total: 42, addedStopped: 30, totalStopped: 42, landing: landing}}
 	if !reflect.DeepEqual(parts, want) || skipped != 0 {
 		t.Fatalf("parts=%+v skipped=%d, want %+v and zero", parts, skipped, want)
 	}

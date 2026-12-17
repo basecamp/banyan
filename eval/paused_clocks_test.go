@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,7 +89,14 @@ func TestPausedClocksReviewThreadsResolvedBeforeLandingComeOffEveryClock(t *test
 				"wait_p50_minutes": 20, "wait_p50_unpaused_minutes": 60,
 				"labelled_p50_minutes": 20, "labelled_p50_unpaused_minutes": 60,
 				"queue_added_p50_minutes": 5, "queue_added_p50_unpaused_minutes": 45,
+				"queue_added_p90_minutes": 5, "queue_added_p90_unpaused_minutes": 45,
+				"queue_added_p95_minutes": 5, "queue_added_p95_unpaused_minutes": 45,
 				"queue_added_over_30": 0, "queue_added_over_30_unpaused": 1,
+				"queue_added_over_30_sum_minutes": 0, "queue_added_over_30_sum_unpaused_minutes": 45,
+				"first_candidate_p90_minutes": 5, "first_candidate_over_30": 0,
+				"held_first_waited": 0, "held_first_failed": 0, "held_first_dropped": 0, "held_first_passed": 0, "held_first_overtaken": 0, "held_first_other": 0,
+				"split_ready_to_landed_p50_minutes": 20, "split_ready_to_landed_p90_minutes": 20,
+				"split_ready_to_landed_p50_unpaused_minutes": 60, "split_ready_to_landed_p90_unpaused_minutes": 60,
 				"paused_pull_requests": 1, "paused_minutes": 40,
 			})
 		})
@@ -170,4 +178,248 @@ func TestPausedClocksATakeOutWhollyUnderAHoldReadsZero(t *testing.T) {
 	recs := heldDay([]heldRead{readyAt(0), waitingAt(0, hold), waitingAt(10, hold), readyAt(20)}, -1, -1)
 	recs[3].Actions = []queue.Action{{Do: "eject", PR: 1, Cause: "culprit"}}
 	wantFields(t, rowFields(t, recs), map[string]float64{"ejected_p90_minutes": 0, "ejected_p90_unpaused_minutes": 20, "paused_minutes": 20})
+}
+
+// A stretch is one record: when it reads, in seconds from the window's start, the pull requests it
+// holds, its builds and its actions.
+type stretch struct {
+	at     time.Duration
+	prs    []queue.PR
+	builds []queue.Build
+	acts   []queue.Action
+}
+
+func minute(m int) time.Duration { return time.Duration(m) * time.Minute }
+
+func queuedPR(number int, head queue.SHA, queued time.Duration, wait string) queue.PR {
+	return queue.PR{Number: number, Head: head, Queued: replayStart.Add(queued), Checks: queue.Success, Wait: wait}
+}
+
+func candidateOf(sha queue.SHA, pushed time.Duration, prs ...queue.PR) queue.Build {
+	b := queue.Build{SHA: sha, Base: "t", Kind: queue.Candidate, Pushed: replayStart.Add(pushed)}
+	for _, pr := range prs {
+		b.Chain = append(b.Chain, queue.Member{Number: pr.Number, Head: pr.Head, Merge: sha})
+	}
+	return b
+}
+
+func pushOf(b queue.Build) []queue.Action { return []queue.Action{{Do: "push", Build: b}} }
+
+func verdictOf(b queue.Build, v queue.Verdict) []queue.Build {
+	b.Verdict = v
+	return []queue.Build{b}
+}
+
+// landingOf is the record that lands b, and the one a minute later that reads the trunk there.
+func landingOf(at time.Duration, b queue.Build, prs ...queue.PR) []stretch {
+	return []stretch{{at, prs, verdictOf(b, queue.Success), []queue.Action{{Do: "land", SHA: b.SHA, Members: b.Chain}}}, {at: at + time.Minute}}
+}
+
+func stretched(reads ...[]stretch) []queue.Recording {
+	var recs []queue.Recording
+	for _, r := range slices.Concat(reads...) {
+		rec := queue.Recording{World: queue.World{Now: replayStart.Add(r.at), Trunk: "t", PRs: r.prs, Builds: r.builds}, Actions: r.acts, Config: dials(1, 1, false)}
+		if r.prs == nil && r.builds == nil && r.acts == nil && len(recs) > 0 && len(recs[len(recs)-1].Actions) > 0 {
+			rec.World.Trunk = recs[len(recs)-1].Actions[0].SHA
+		}
+		recs = append(recs, rec)
+	}
+	return recs
+}
+
+func TestPausedClocksAFirstCandidateTakesThePausesBeforeIt(t *testing.T) {
+	hold, ready := queuedPR(1, "a", 0, queue.HeldWait("hold")), queuedPR(1, "a", 0, "")
+	first, second := candidateOf("c1", minute(40), ready), candidateOf("c2", minute(60), ready)
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{ready}},
+		{at: minute(5), prs: []queue.PR{hold}},
+		{at: minute(25), prs: []queue.PR{ready}},
+		{at: minute(40), prs: []queue.PR{ready}, acts: pushOf(first)},
+		{at: minute(50), prs: []queue.PR{ready}, builds: verdictOf(first, queue.Failure)},
+		{at: minute(60), prs: []queue.PR{ready}, acts: pushOf(second)},
+	}, landingOf(minute(70), second, ready))
+	wantFields(t, rowFields(t, recs), map[string]float64{
+		"queue_added_p50_minutes": 40, "queue_added_over_30": 1, "queue_added_over_30_unpaused": 1,
+		"first_candidate_p90_minutes": 20, "first_candidate_over_30": 0,
+		"held_first_waited": 0, "held_first_failed": 1, "held_first_dropped": 0, "held_first_passed": 0, "held_first_overtaken": 0, "held_first_other": 0,
+	})
+}
+
+func TestPausedClocksComeOffAsDurationsNotRoundedMinutes(t *testing.T) {
+	hold, ready := queuedPR(1, "a", 0, queue.HeldWait("hold")), queuedPR(1, "a", 0, "")
+	b := candidateOf("c", minute(32)+4*time.Second, ready)
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{ready}},
+		{at: minute(5), prs: []queue.PR{hold}},
+		{at: minute(7) + 4*time.Second, prs: []queue.PR{ready}},
+		{at: minute(32) + 4*time.Second, prs: []queue.PR{ready}, acts: pushOf(b)},
+	}, landingOf(minute(42)+4*time.Second, b, ready))
+	wantFields(t, rowFields(t, recs), map[string]float64{"queue_added_p50_minutes": 30, "queue_added_over_30": 0, "queue_added_over_30_unpaused": 1})
+}
+
+func TestPausedClocksStopAtALeaveAndAReturnToTheQueue(t *testing.T) {
+	t.Run("held, then back with a new queued time", func(t *testing.T) {
+		back := queuedPR(1, "a", minute(15), "")
+		b := candidateOf("c", minute(25), back)
+		recs := stretched([]stretch{
+			{at: 0, prs: []queue.PR{queuedPR(1, "a", 0, "")}},
+			{at: minute(5), prs: []queue.PR{queuedPR(1, "a", 0, queue.HeldWait("hold"))}},
+			{at: minute(25), prs: []queue.PR{back}, acts: pushOf(b)},
+		}, landingOf(minute(35), b, back))
+		wantFields(t, rowFields(t, recs), map[string]float64{
+			"wait_p50_minutes": 20, "wait_p50_unpaused_minutes": 20,
+			"labelled_p50_minutes": 35, "labelled_p50_unpaused_minutes": 35,
+			"paused_pull_requests": 0, "paused_minutes": 0,
+		})
+	})
+	t.Run("held, then an hour later back", func(t *testing.T) {
+		back := queuedPR(1, "a", minute(60), "")
+		b := candidateOf("c", minute(65), back)
+		recs := stretched([]stretch{
+			{at: minute(1), prs: []queue.PR{queuedPR(1, "a", 0, queue.HeldWait("hold"))}},
+			{at: minute(65), prs: []queue.PR{back}, acts: pushOf(b)},
+		}, landingOf(minute(75), b, back))
+		wantFields(t, rowFields(t, recs), map[string]float64{
+			"wait_p50_minutes": 15, "labelled_p50_minutes": 75, "labelled_p50_unpaused_minutes": 75,
+			"paused_pull_requests": 0, "paused_minutes": 0,
+		})
+	})
+}
+
+func TestPausedClocksRunOnWhereATickCouldNotReadTheQueuedTime(t *testing.T) {
+	unread := func(at time.Duration, wait string) queue.PR { return queuedPR(1, "a", at, wait) }
+	b := candidateOf("c", minute(45), unread(minute(45), ""))
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{unread(0, "")}},
+		{at: minute(5), prs: []queue.PR{unread(minute(5), queue.HeldWait("hold"))}},
+		{at: minute(25), prs: []queue.PR{unread(minute(25), queue.HeldWait("hold"))}},
+		{at: minute(45), prs: []queue.PR{unread(minute(45), "")}, acts: pushOf(b)},
+	}, landingOf(minute(60), b, unread(minute(60), "")))
+	wantFields(t, rowFields(t, recs), map[string]float64{"paused_pull_requests": 1, "paused_minutes": 40})
+}
+
+func TestPausedClocksReadTheEnginesOwnWaits(t *testing.T) {
+	for _, wait := range []string{queue.HeldWait("hold"), queue.ThreadsWait(1), queue.ThreadsWait(12), queue.MoreThreadsWait} {
+		if !ownWait(wait) {
+			t.Errorf("%q does not stop the clocks", wait)
+		}
+	}
+	// As the records hold them: a change of the engine's wording must come here too.
+	for wait, stops := range map[string]bool{
+		"it is labelled hold": true, "1 review threads are unresolved": true, "12 review threads are unresolved": true, "it has more review threads than the queue reads": true,
+		"it is labelled ": false, "no review threads are unresolved": false, " review threads are unresolved": false,
+		"-1 review threads are unresolved": false, "+1 review threads are unresolved": false, "a review requests changes": false, "": false,
+	} {
+		if ownWait(wait) != stops {
+			t.Errorf("%q stops the clocks: %v, want %v", wait, ownWait(wait), stops)
+		}
+	}
+}
+
+func TestPausedClocksCountAMinuteOnceThoughTwoPausesHoldIt(t *testing.T) {
+	ready := queuedPR(1, "a", 0, "")
+	b := candidateOf("c", minute(40), ready)
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{ready}},
+		{at: minute(5), prs: []queue.PR{queuedPR(1, "a", 0, queue.HeldWait("hold"))}},
+		{at: minute(40), prs: []queue.PR{ready, ready}, acts: pushOf(b)},
+	}, landingOf(minute(50), b, ready))
+	wantFields(t, rowFields(t, recs), map[string]float64{
+		"wait_p50_minutes": 15, "queue_added_p50_minutes": 5, "paused_pull_requests": 1, "paused_minutes": 35,
+	})
+}
+
+func TestPausedClocksTakeOnlyTheirOwnHeadsPausesOffTheReadyClock(t *testing.T) {
+	ready := queuedPR(1, "a", 0, "")
+	b := candidateOf("c", minute(25), ready)
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{ready}},
+		{at: minute(5), prs: []queue.PR{queuedPR(1, "b", 0, queue.HeldWait("hold"))}},
+		{at: minute(25), prs: []queue.PR{ready}, acts: pushOf(b)},
+	}, landingOf(minute(40), b, ready))
+	wantFields(t, rowFields(t, recs), map[string]float64{
+		"wait_p50_minutes": 40, "labelled_p50_minutes": 20, "queue_added_p50_minutes": 25,
+	})
+}
+
+func TestPausedClocksTakeNothingFromBeforeReadyOffTheQueueAdded(t *testing.T) {
+	fields := rowFields(t, heldDay([]heldRead{waitingAt(0, queue.HeldWait("hold")), readyAt(20), readyAt(35), readyAt(50)}, 35, 50))
+	wantFields(t, fields, map[string]float64{"queue_added_p50_minutes": 15, "wait_p50_minutes": 30})
+}
+
+func TestPausedClocksTakeNothingFromAfterTheirEnd(t *testing.T) {
+	t.Run("a hold after the push", func(t *testing.T) {
+		fields := rowFields(t, heldDay([]heldRead{readyAt(0), readyAt(20), waitingAt(25, queue.HeldWait("hold")), readyAt(35), readyAt(50)}, 20, 50))
+		wantFields(t, fields, map[string]float64{"wait_p50_minutes": 40, "queue_added_p50_minutes": 20})
+	})
+	t.Run("a hold across the push", func(t *testing.T) {
+		ready := queuedPR(1, "a", 0, "")
+		b := candidateOf("c", minute(20), ready)
+		recs := stretched([]stretch{
+			{at: 0, prs: []queue.PR{ready}},
+			{at: minute(15), prs: []queue.PR{queuedPR(1, "a", 0, queue.HeldWait("hold"))}},
+			{at: minute(25), prs: []queue.PR{ready}, builds: verdictOf(b, queue.Pending)},
+		}, landingOf(minute(40), b, ready))
+		wantFields(t, rowFields(t, recs), map[string]float64{"wait_p50_minutes": 30, "queue_added_p50_minutes": 15})
+	})
+}
+
+func TestPausedClocksStopOnlyThePullRequestHeld(t *testing.T) {
+	one, two := queuedPR(1, "a", 0, ""), queuedPR(2, "b", 0, "")
+	b := candidateOf("c", minute(45), one, two)
+	recs := stretched([]stretch{
+		{at: 0, prs: []queue.PR{one, two}},
+		{at: minute(5), prs: []queue.PR{queuedPR(1, "a", 0, queue.ThreadsWait(1)), two}},
+		{at: minute(45), prs: []queue.PR{one, two}, acts: pushOf(b)},
+	}, landingOf(minute(60), b, one, two))
+	wantFields(t, rowFields(t, recs), map[string]float64{
+		"queue_added_p50_minutes": 25, "queue_added_sum_minutes": 50, "queue_added_over_30": 1, "queue_added_over_30_sum_minutes": 45,
+		"paused_pull_requests": 1, "paused_minutes": 40,
+	})
+}
+
+func TestPausedClocksTakePausesFromTheRecordsBeforeTheWindow(t *testing.T) {
+	ready := queuedPR(1, "a", -minute(30), "")
+	b := candidateOf("c", minute(10), ready)
+	recs := stretched([]stretch{
+		{at: -minute(30), prs: []queue.PR{ready}},
+		{at: -minute(20), prs: []queue.PR{queuedPR(1, "a", -minute(30), queue.HeldWait("hold"))}},
+		{at: -minute(10), prs: []queue.PR{ready}},
+		{at: minute(10), prs: []queue.PR{ready}, acts: pushOf(b)},
+	}, landingOf(minute(20), b, ready))
+	wantFields(t, rowFields(t, recs), map[string]float64{
+		"wait_p50_minutes": 40, "wait_p50_unpaused_minutes": 50, "labelled_p50_minutes": 40,
+		"queue_added_p50_minutes": 30, "paused_pull_requests": 1, "paused_minutes": 10,
+	})
+}
+
+func TestPausedClocksLeaveTheReplayComparedOnClocksThatRunThroughThemUnbounded(t *testing.T) {
+	recs := heldDay([]heldRead{readyAt(0), waitingAt(5, "it is labelled hold"), waitingAt(39, "2 review threads are unresolved"), readyAt(40), readyAt(72)}, 40, 72)
+	out, err := captureLiveRun(t, writeLive(t, recs), shapes[0].Name, "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type waits struct {
+		WaitP50 *float64 `json:"wait_p50"`
+		WaitP90 *float64 `json:"wait_p90"`
+	}
+	var row struct {
+		waits
+		WaitP50Unpaused *float64 `json:"wait_p50_unpaused"`
+		WaitP90Unpaused *float64 `json:"wait_p90_unpaused"`
+		Simulated       waits    `json:"simulated"`
+		OverLive        waits    `json:"over_live"`
+	}
+	if err := json.Unmarshal([]byte(out), &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.WaitP50 == nil || row.WaitP50Unpaused == nil || *row.WaitP50 == *row.WaitP50Unpaused {
+		t.Fatalf("ready to landed %v builds, run through its pauses %v: want them apart", row.WaitP50, row.WaitP50Unpaused)
+	}
+	if want := fractionOver(row.Simulated.WaitP50, row.WaitP50Unpaused); row.OverLive.WaitP50 == nil || *row.OverLive.WaitP50 != *want {
+		t.Errorf("simulated over live at the median: %v, want %v", *row.OverLive.WaitP50, *want)
+	}
+	if want := fractionOver(row.Simulated.WaitP90, row.WaitP90Unpaused); row.OverLive.WaitP90 == nil || *row.OverLive.WaitP90 != *want {
+		t.Errorf("simulated over live at p90: %v, want %v", *row.OverLive.WaitP90, *want)
+	}
 }
