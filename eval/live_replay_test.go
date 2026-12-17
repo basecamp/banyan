@@ -2149,12 +2149,13 @@ func TestReplayOrdersAStandingRedWithNoRecordedStartByWhenItWasFirstReadRed(t *t
 }
 
 // stackedPassPastTheTimeout is the planner's own day with probes. The candidate of #1 fails for
-// no reason of its own, the first round fails #1 again and the trunk passes the second. The third
-// round on #1 fails at 93m, while the candidate of #1 and #2 stacked on it passes at 92m30s, half
-// a minute past the timeout between two ticks, so the tick at 94m reads both and lands the two.
+// no reason of its own, and #2 is built beside it for 100 minutes. The first round fails #1 again
+// and the trunk passes the second. The third round on #1 fails at 93m, while the candidate of #1
+// and #2 stacked on it passes at 92m30s, half a minute past the timeout between two ticks, so the
+// tick at 94m reads both and lands the two.
 func stackedPassPastTheTimeout() []queue.Recording {
-	shape := Shape{Build: 10 * time.Minute, Probe: 4 * time.Minute, Instant: true, Script: []bool{true, false, true, false, true}}
-	shape.Takes = []time.Duration{10 * time.Minute, 90*time.Minute + 30*time.Second, 4 * time.Minute, 4 * time.Minute, 81 * time.Minute}
+	shape := Shape{Build: 10 * time.Minute, Probe: 4 * time.Minute, Instant: true, Script: []bool{true, false, true, false, false, true}}
+	shape.Takes = []time.Duration{10 * time.Minute, 90*time.Minute + 30*time.Second, 4 * time.Minute, 100 * time.Minute, 4 * time.Minute, 81 * time.Minute}
 	for n := 1; n <= 2; n++ {
 		shape.Queue = append(shape.Queue, Queued{At: tick, Number: n})
 	}
@@ -2165,7 +2166,11 @@ func stackedPassPastTheTimeout() []queue.Recording {
 // Opened between the two ticks, where the stacked candidate is already late, the supplied third
 // failure takes #1 out with no flake in play, and the day is not judged.
 func TestReplayJudgesNoDayWhoseSuppliedRedsTakeOutAnInnocentWithNoFlakeDrawn(t *testing.T) {
-	_, w, _ := recordedWindow(t, stackedPassPastTheTimeout(), replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
+	recs := stackedPassPastTheTimeout()
+	if at := readAt(recs, 94); at == nil || !slices.ContainsFunc(at.Actions, func(a queue.Action) bool { return a.Do == "land" && len(a.Members) == 2 }) {
+		t.Fatalf("the record does not land #1 and #2 at 94m on the stacked candidate")
+	}
+	_, w, _ := recordedWindow(t, recs, replayStart.Add(92*time.Minute+30*time.Second), replayStart.Add(120*time.Minute))
 	s := runReplay(w)
 	if s.Ejected["culprit"] != 1 || s.Wrong != 1 {
 		t.Fatalf("ejected %v, %d wrongly, want #1 taken out on the failures the opening supplies", s.Ejected, s.Wrong)
