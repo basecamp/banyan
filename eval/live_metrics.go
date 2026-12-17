@@ -851,11 +851,9 @@ func waitsOnTheQueue(pr queue.PR) bool {
 
 const trunkConflict = "waits: it conflicts with the trunk"
 
-// A pause is the stretch between two consecutive records that both hold a pull request, where the
-// earlier read it waiting on its own review threads or a hold label a person set, and neither
-// reads it queued again: both read the same queued time, or one reads its own time there, which a
-// tick writes when it cannot read when the label was set. Its minutes come off that pull request's
-// clocks; no other wait stops them.
+// A pause is the stretch between two consecutive records that both hold a pull request at the same
+// queued time, where the earlier read it waiting on its own review threads or a hold label a person
+// set. Its minutes come off that pull request's clocks; no other wait stops them.
 type pause struct {
 	head     recordedHead // the queued head the earlier record read
 	from, to time.Time
@@ -873,7 +871,7 @@ func pausesOf(recs []queue.Recording) map[int][]pause {
 			}
 		}
 		for _, pr := range recs[i].World.PRs {
-			if h, ok := held[pr.Number]; ok && (pr.Queued.Equal(h.queued) || pr.Queued.Equal(to) || h.queued.Equal(from)) && to.After(from) {
+			if h, ok := held[pr.Number]; ok && pr.Queued.Equal(h.queued) && to.After(from) {
 				pauses[pr.Number] = append(pauses[pr.Number], pause{h, from, to})
 			}
 		}
@@ -887,7 +885,7 @@ func ownWait(wait string) bool {
 	label, held := strings.CutPrefix(wait, queue.HeldWait(""))
 	count, _, _ := strings.Cut(wait, " ")
 	unresolved, err := strconv.Atoi(count)
-	return held && label != "" || err == nil && strings.Trim(count, "0123456789") == "" && wait == queue.ThreadsWait(unresolved) || wait == queue.MoreThreadsWait
+	return held && label != "" || err == nil && unresolved > 0 && strings.Trim(count, "0123456789") == "" && wait == queue.ThreadsWait(unresolved) || wait == queue.MoreThreadsWait
 }
 
 // pausedWithin is how much of from to to falls in the pauses of one queued head, or of any head
@@ -903,7 +901,7 @@ func pausedWithin(pauses []pause, head *recordedHead, from, to time.Time) time.D
 		if end.After(to) {
 			end = to
 		}
-		if (head == nil || p.head == *head) && end.After(start) {
+		if (head == nil || p.head.number == head.number && p.head.head == head.head && p.head.queued.Equal(head.queued)) && end.After(start) {
 			spans = append(spans, [2]time.Time{start, end})
 		}
 	}

@@ -639,6 +639,7 @@ func TestDailyRowSaysWhenClocksStoppedOnAPullRequestsOwnWait(t *testing.T) {
 		{"a take-out alone", `,"landed":0,"paused_pull_requests":1,"paused_minutes":20`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 20 min taken off |\n"},
 		{"before the window", `,"paused_pull_requests":0,"paused_minutes":0`, `,"landed":1` + waits + `,"paused_pull_requests":1,"paused_minutes":40`, "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 40 min taken off; left on, ready to landed was 60 / 75 min |\n"},
 		{"a take-out alone before the window", `,"paused_pull_requests":0,"paused_minutes":0`, `,"paused_pull_requests":1,"paused_minutes":20`, "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 20 min taken off |\n"},
+		{"a landing with no unpaused median", `,"landed":1,"wait_p50_unpaused_minutes":null,"paused_pull_requests":1,"paused_minutes":40`, "", "| Clocks stopped while a pull request waited on its own review threads or a hold label | 1 pull request, 40 min taken off |\n"},
 		{"none", `,"paused_pull_requests":0,"paused_minutes":0`, "", ""},
 		{"an older row", ``, "", ""},
 	} {
