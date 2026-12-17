@@ -840,8 +840,9 @@ func TestAPullRequestGitCouldNotMergeWaitsAndTheRestArePlannedWithoutIt(t *testi
 	}
 }
 
-// redWithAStackedCandidate is a queue with probes whose candidate of #1 failed, with the
-// candidate of #1 and #2 stacked on it still building, and #3 and #4 queued behind them.
+// redWithAStackedCandidate is a queue with probes whose CI stops a deleted build, and whose
+// candidate of #1 failed, with the candidate of #1 and #2 stacked on it still building, and #3
+// and #4 queued behind them.
 func redWithAStackedCandidate() (World, Config) {
 	now := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 	one, two := []Member{member(1, "m1")}, []Member{member(1, "m1"), member(2, "m12")}
@@ -850,16 +851,39 @@ func redWithAStackedCandidate() (World, Config) {
 				{SHA: "m1", Base: "trunk", Chain: one, Verdict: Failure, Pushed: now, Started: now},
 				{SHA: "m12", Base: "trunk", Chain: two, Pushed: now, Started: now},
 			}},
-		Config{Slots: 3, MaxBatch: 1, Probes: true, Timeout: 90 * time.Minute, Recheck: 10 * time.Minute}
+		Config{Slots: 3, MaxBatch: 1, Probes: true, Cancels: true, Timeout: 90 * time.Minute, Recheck: 10 * time.Minute}
 }
 
-// apply is the world after a tick's pushes and notes, with the clock where it was.
+// beside is the chain of candidates built on the trunk without #1: #2, then #3 on it, and so on.
+func beside(numbers ...int) []Member {
+	var chain []Member
+	parent := SHA("trunk")
+	for _, n := range numbers {
+		parent = fmt.Sprintf("merge(%s,%d,%q)", parent, n, "")
+		chain = append(chain, member(n, parent))
+	}
+	return chain
+}
+
+// apply is the world after a tick's actions, with the clock where it was.
 func apply(w World, acts []Action) World {
 	w.Builds, w.PRs = slices.Clone(w.Builds), slices.Clone(w.PRs)
+	leave := func(n int) {
+		w.PRs = slices.DeleteFunc(w.PRs, func(pr PR) bool { return pr.Number == n })
+	}
 	for _, a := range acts {
 		switch a.Do {
 		case "push":
 			w.Builds = append(w.Builds, a.Build)
+		case "delete":
+			w.Builds = slices.DeleteFunc(w.Builds, func(b Build) bool { return b.SHA == a.SHA })
+		case "land":
+			w.Trunk = a.SHA
+			for _, m := range a.Members {
+				leave(m.Number)
+			}
+		case "eject":
+			leave(a.PR)
 		case "note":
 			for i := range w.PRs {
 				if w.PRs[i].Number == a.PR {
@@ -884,22 +908,40 @@ func candidatesPushed(acts []Action) (pushed [][]int) {
 	return pushed
 }
 
+// keepsTheStack fails the test when the tick deletes the candidate stacked on the red.
+func keepsTheStack(t *testing.T, acts []Action) {
+	t.Helper()
+	for _, a := range acts {
+		if a.Do == "delete" && a.SHA == "m12" {
+			t.Errorf("deleted the candidate stacked on the red, which may still land it")
+		}
+	}
+}
+
 // Where rounds are probes, the chain goes on beside a red candidate at once, though a candidate
-// stacked on the red is still building: #2 and #3 are built on the trunk without #1, the red's
-// suspect, and the stacked candidate holds the third slot, so #4 waits.
+// stacked on the red is still building: the red's probe is pushed, then #2 and #3 are built on
+// the trunk without #1, the red's suspect, and the stacked candidate keeps the third slot, so
+// #4 waits.
 func TestTheChainGoesOnBesideARedCandidateAtOnceWhileACandidateStackedOnItBuilds(t *testing.T) {
 	w, cfg := redWithAStackedCandidate()
 	acts := Plan(w, cfg)
-	if pushed := candidatesPushed(acts); fmt.Sprint(pushed) != "[[2] [2 3]]" {
-		t.Errorf("pushed candidates %v, want [[2] [2 3]] beside the red, in the two slots the stacked candidate leaves", pushed)
-	}
+	keepsTheStack(t, acts)
+	var pushed []Build
 	for _, a := range acts {
-		if a.Do == "push" && a.Build.Kind == Candidate && (a.Build.Base != "trunk" || a.Build.Chain[0].Number == 1) {
-			t.Errorf("pushed %v on %s, want it on the trunk without #1", a.Build.Chain, a.Build.Base)
-		}
-		if a.Do == "eject" || a.Do == "land" {
+		switch a.Do {
+		case "push":
+			pushed = append(pushed, a.Build)
+		case "eject", "land":
 			t.Errorf("%s #%d %v while the red's rounds have yet to begin", a.Do, a.PR, a.Members)
 		}
+	}
+	want := []Build{
+		{SHA: fmt.Sprintf("mark(m1,%q)", note(Probe, 1, "m1", "m1", nil, 1)), Kind: Probe, Base: "trunk", Chain: []Member{member(1, "m1")}, Round: 1, Of: "m1", Pushed: w.Now},
+		{SHA: beside(2)[0].Merge, Kind: Candidate, Base: "trunk", Chain: beside(2), Pushed: w.Now},
+		{SHA: beside(2, 3)[1].Merge, Kind: Candidate, Base: "trunk", Chain: beside(2, 3), Pushed: w.Now},
+	}
+	if !reflect.DeepEqual(pushed, want) {
+		t.Errorf("pushed %+v,\nwant the red's probe, then #2 and #2 with #3 on the trunk, %+v", pushed, want)
 	}
 }
 
@@ -907,11 +949,13 @@ func TestTheChainGoesOnBesideARedCandidateAtOnceWhileACandidateStackedOnItBuilds
 // stacked on it still run, and it lands.
 func TestACandidateBuiltBesideARedLandsWhileTheRedsRoundsStillRun(t *testing.T) {
 	w, cfg := redWithAStackedCandidate()
-	w = apply(w, Plan(w, cfg))
+	first := Plan(w, cfg)
+	keepsTheStack(t, first)
+	w = apply(w, first)
 	w.Now = w.Now.Add(10 * time.Minute)
 	running := 0
 	for i, b := range w.Builds {
-		if b.Kind == Candidate && b.Base == "trunk" && len(b.Chain) == 1 && b.Chain[0].Number == 2 {
+		if b.Kind == Candidate && b.Base == "trunk" && reflect.DeepEqual(b.Chain, beside(2)) {
 			w.Builds[i].Verdict, w.Builds[i].Started = Success, b.Pushed
 		}
 		if b.Round > 0 && b.Verdict == Pending {
@@ -921,29 +965,57 @@ func TestACandidateBuiltBesideARedLandsWhileTheRedsRoundsStillRun(t *testing.T) 
 	if running == 0 {
 		t.Fatal("the red has no round running")
 	}
-	var landed []string
+	var landed []Action
 	for _, a := range Plan(w, cfg) {
 		switch a.Do {
 		case "land":
-			landed = append(landed, fmt.Sprint(a.Members))
+			landed = append(landed, a)
 		case "eject":
 			t.Errorf("ejected #%d with the red's rounds still running", a.PR)
 		}
 	}
-	if want := fmt.Sprint([]Member{member(2, "merge(trunk,2,\"\")")}); fmt.Sprint(landed) != "["+want+"]" {
-		t.Errorf("landed %v, want #2 alone, %s", landed, want)
+	want := []Action{{Do: "land", SHA: beside(2)[0].Merge, Members: beside(2)}}
+	if !reflect.DeepEqual(landed, want) {
+		t.Errorf("landed %+v, want the candidate of #2 beside the red, %+v", landed, want)
+	}
+}
+
+// The candidate stacked on the red passes while the candidates beside it still build, and it
+// lands the red's pull request with its own.
+func TestACandidateStackedOnARedLandsItWhenItPassesBesideTheChain(t *testing.T) {
+	w, cfg := redWithAStackedCandidate()
+	first := Plan(w, cfg)
+	keepsTheStack(t, first)
+	w = apply(w, first)
+	w.Now = w.Now.Add(10 * time.Minute)
+	for i, b := range w.Builds {
+		if b.SHA == "m12" {
+			w.Builds[i].Verdict = Success
+		}
+	}
+	var landed []Action
+	for _, a := range Plan(w, cfg) {
+		if a.Do == "land" || a.Do == "eject" {
+			landed = append(landed, a)
+		}
+	}
+	want := []Action{{Do: "land", SHA: "m12", Members: []Member{member(1, "m1"), member(2, "m12")}}}
+	if !reflect.DeepEqual(landed, want) {
+		t.Errorf("landed %+v, want the stacked candidate, %+v", landed, want)
 	}
 }
 
 // A tick on the world the last one left beside the red does nothing: the candidates beside it
-// are pushed once.
+// are pushed once, though a slot is still free when the chain is planned again.
 func TestAWorldUnchangedBesideARedIsPlannedToNothing(t *testing.T) {
 	w, cfg := redWithAStackedCandidate()
+	cfg.Slots = 5
 	first := Plan(w, cfg)
-	if pushed := candidatesPushed(first); len(pushed) != 2 {
-		t.Fatalf("the first tick pushed candidates %v, want two beside the red", pushed)
+	keepsTheStack(t, first)
+	if pushed := candidatesPushed(first); fmt.Sprint(pushed) != "[[2] [2 3] [2 3 4]]" {
+		t.Fatalf("the first tick pushed candidates %v, want [[2] [2 3] [2 3 4]] beside the red, with a slot left", pushed)
 	}
 	if again := Plan(apply(w, first), cfg); len(again) > 0 {
-		t.Errorf("the unchanged world was planned to %v, want nothing", again)
+		t.Errorf("the unchanged world was planned to %+v, want nothing", again)
 	}
 }
