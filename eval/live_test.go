@@ -419,9 +419,12 @@ func TestKeepLiveCountsAnUnrecordedLowerMark(t *testing.T) {
 				}
 			}
 			durationRecs[0].World.Builds = append(durationRecs[0].World.Builds, queue.Build{SHA: "reference", Kind: queue.Check, Of: "a", Pushed: at(-1), Verdict: queue.Success})
-			_, win, _ := captureLive(t, durationRecs, "")
-			if win.build != 17*time.Minute {
-				t.Errorf("lower mark duration=%s, want 17m from first push to mark", win.build)
+			_, _, row, err := scoreLive(writeLive(t, durationRecs), "", liveOptions{row: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *row.BuildMedianAllMinutes != 17 {
+				t.Errorf("lower mark duration=%vm, want 17m from first push to mark", *row.BuildMedianAllMinutes)
 			}
 			trunk := queue.SHA("c")
 			for n := 4; n <= 50; n++ {
@@ -786,6 +789,106 @@ func TestLiveRowReportsSimulationAndSignedFractions(t *testing.T) {
 	}
 	if got := fractionOver(number(1), number(0)); got != nil {
 		t.Errorf("fraction over zero = %v, want null", got)
+	}
+}
+
+// passedAndStoppedDay has three whole builds that stop at a failed job after 10 minutes and one
+// that passes after 30, pushed at 30. Pull request 1 lands on it at 60 and pull request 2 is
+// ejected as the cause at 30, both ready at noon.
+func passedAndStoppedDay() []queue.Recording {
+	noon := replayStart
+	at := func(minutes int) time.Time { return noon.Add(time.Duration(minutes) * time.Minute) }
+	one := queue.PR{Number: 1, Head: "h1", Queued: noon, Checks: queue.Success}
+	two := queue.PR{Number: 2, Head: "h2", Queued: noon, Checks: queue.Success}
+	var stopped, red []queue.Build
+	for _, sha := range []queue.SHA{"f1", "f2", "f3"} {
+		b := queue.Build{SHA: sha, Pushed: noon}
+		stopped = append(stopped, b)
+		b.Verdict = queue.Failure
+		red = append(red, b)
+	}
+	b := queue.Build{SHA: "b", Pushed: at(30), Chain: []queue.Member{{Number: 1, Head: "h1", Merge: "b"}}}
+	passed := b
+	passed.Verdict = queue.Success
+	var pushes []queue.Action
+	for _, s := range stopped {
+		pushes = append(pushes, queue.Action{Do: "push", Build: s})
+	}
+	return []queue.Recording{
+		{World: queue.World{Now: noon, Trunk: "t", PRs: []queue.PR{one, two}}, Actions: pushes, Config: dials(1, 1, false)},
+		{World: queue.World{Now: at(10), Trunk: "t", PRs: []queue.PR{one, two}, Builds: red}, Config: dials(1, 1, false)},
+		{World: queue.World{Now: at(30), Trunk: "t", PRs: []queue.PR{one, two}}, Actions: []queue.Action{{Do: "push", Build: b}, {Do: "eject", PR: 2, Cause: "culprit"}}, Config: dials(1, 1, false)},
+		{World: queue.World{Now: at(60), Trunk: "t", PRs: []queue.PR{one}, Builds: []queue.Build{passed}}, Actions: []queue.Action{{Do: "land", SHA: "b", Members: b.Chain}}, Config: dials(1, 1, false)},
+		{World: queue.World{Now: at(61), Trunk: "b"}, Config: dials(1, 1, false)},
+	}
+}
+
+func TestLiveRowDividesByTheMedianOfThePassedBuilds(t *testing.T) {
+	from, to := replayStart, replayStart.Add(70*time.Minute)
+	_, w, row, err := scoreLive(writeLive(t, passedAndStoppedDay()), "", liveOptions{from: &from, to: &to, row: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *row.BuildMedianMinutes != 30 || *row.BuildMedianAllMinutes != 10 || row.NoBuildPassed || w.build != 30*time.Minute {
+		t.Fatalf("unit %v, all %v, none passed %v, replay's build %v", *row.BuildMedianMinutes, *row.BuildMedianAllMinutes, row.NoBuildPassed, w.build)
+	}
+	if *row.WaitP50 != 2 || *row.LabelledP50 != 2 || *row.EjectedP90 != 1 {
+		t.Errorf("in build times: wait %v, labelled %v, ejected %v", *row.WaitP50, *row.LabelledP50, *row.EjectedP90)
+	}
+	if *row.WaitP50Minutes != 60 || *row.LabelledP50Minutes != 60 || *row.EjectedP90Minutes != 30 || *row.BuildsPerLanding != 4 {
+		t.Errorf("in minutes: wait %v, labelled %v, ejected %v; builds per landing %v", *row.WaitP50Minutes, *row.LabelledP50Minutes, *row.EjectedP90Minutes, *row.BuildsPerLanding)
+	}
+	data, _ := json.Marshal(row)
+	if strings.Contains(string(data), "no_build_passed") || !strings.Contains(string(data), `"build_median_all_minutes":10`) {
+		t.Errorf("row: %s", data)
+	}
+}
+
+func passedStoppedAndProbedDay() []queue.Recording {
+	recs := passedAndStoppedDay()
+	probe := queue.Build{SHA: "p", Kind: queue.Probe, Base: "t", Round: 1, Of: "f1", Pushed: replayStart.Add(10 * time.Minute)}
+	recs[1].Actions = append(recs[1].Actions, queue.Action{Do: "push", Build: probe})
+	probe.Verdict = queue.Success
+	answered := queue.Recording{World: queue.World{Now: replayStart.Add(16 * time.Minute), Trunk: "t", PRs: recs[1].World.PRs, Builds: []queue.Build{probe}}, Config: dials(1, 1, false)}
+	return slices.Insert(recs, 2, answered)
+}
+
+func TestLiveRowAndReplayWeighAProbeByTheMedianOfThePassedBuilds(t *testing.T) {
+	from, to := replayStart, replayStart.Add(70*time.Minute)
+	_, w, row, err := scoreLive(writeLive(t, passedStoppedAndProbedDay()), "", liveOptions{from: &from, to: &to, row: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *row.BuildMedianMinutes != 30 || *row.BuildMedianAllMinutes != 10 || row.WholeBuilds != 4 || row.Landed != 1 {
+		t.Fatalf("unit %v, all %v, whole builds %d, landed %d", *row.BuildMedianMinutes, *row.BuildMedianAllMinutes, row.WholeBuilds, row.Landed)
+	}
+	if math.Abs(*row.BuildsPerLanding-4.2) > 1e-9 {
+		t.Errorf("builds per landing %v, want 4.2: four whole builds and a 6-minute probe over the 30-minute unit, not 4.6 over the 10-minute median of every build", *row.BuildsPerLanding)
+	}
+	if w.build != 30*time.Minute || w.probe != 6*time.Minute {
+		t.Fatalf("replay's build %v and probe %v, want 30m and 6m, a probe at 0.2 of a build", w.build, w.probe)
+	}
+	s := NewSim(Shape{Recorded: true, Build: w.build, Probe: w.probe}, w.cfg, 1)
+	s.push(queue.Build{SHA: "probe", Kind: queue.Probe})
+	if s.builds["probe"].end != 6*time.Minute || s.Probes != 1 {
+		t.Errorf("replayed probe ends at %v after %d probes, want 6m, 0.2 of the 30-minute build", s.builds["probe"].end, s.Probes)
+	}
+}
+
+func TestLiveRowDividesByEveryAnsweredBuildWhereNonePassed(t *testing.T) {
+	from, to := replayStart, replayStart.Add(50*time.Minute)
+	_, w, row, err := scoreLive(writeLive(t, passedAndStoppedDay()), "", liveOptions{from: &from, to: &to, row: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *row.BuildMedianMinutes != 10 || *row.BuildMedianAllMinutes != 10 || !row.NoBuildPassed || w.build != 10*time.Minute {
+		t.Fatalf("unit %v, all %v, none passed %v, replay's build %v", *row.BuildMedianMinutes, *row.BuildMedianAllMinutes, row.NoBuildPassed, w.build)
+	}
+	if row.EjectedP90 == nil || *row.EjectedP90 != 3 || *row.EjectedP90Minutes != 30 {
+		t.Errorf("ejected %v builds, %v min", row.EjectedP90, *row.EjectedP90Minutes)
+	}
+	if data, _ := json.Marshal(row); !strings.Contains(string(data), `"no_build_passed":true`) {
+		t.Errorf("row: %s", data)
 	}
 }
 
