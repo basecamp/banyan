@@ -623,25 +623,29 @@ func stackedJustBeforeTheRedIsRead(t *testing.T) Case {
 	return Case{}
 }
 
+// Each setting with probes is held against its twin with whole builds, the same slots, batch
+// and gather, and so is the setting with probes that runs live, three slots of eight gathering two.
 func TestACandidateStackedJustBeforeTheRedIsReadWaitsNoLongerWhereRoundsAreProbes(t *testing.T) {
 	c := stackedJustBeforeTheRedIsRead(t)
 	if c.Open {
 		t.Fatal("the case is marked open")
 	}
-	whole := 0.0
-	for _, cfg := range caseConfigs() {
-		if !cfg.Probes {
-			whole = max(whole, longestStall(c, cfg))
-		}
-	}
-	for _, cfg := range caseConfigs() {
+	gathered := dials(3, 8, true)
+	gathered.Gather = 2
+	for _, cfg := range append(caseConfigs(), gathered) {
 		minutes := longestStall(c, cfg)
-		t.Logf("%d slots of %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Probes, minutes)
-		if cfg.Probes && minutes > whole {
-			t.Errorf("%d slots of %d, probes: %g minutes with nothing landing, past the %g where rounds are whole builds", cfg.Slots, cfg.MaxBatch, minutes, whole)
+		t.Logf("%d slots of %d, gather %d, probes %v: %g minutes with nothing landing", cfg.Slots, cfg.MaxBatch, cfg.Gather, cfg.Probes, minutes)
+		if cfg.Probes {
+			twin := cfg
+			twin.Probes = false
+			whole := longestStall(c, twin)
+			t.Logf("its twin with whole builds: %g minutes", whole)
+			if minutes > whole {
+				t.Errorf("%d slots of %d, gather %d, probes: %g minutes with nothing landing, past the %g its twin with whole builds waits", cfg.Slots, cfg.MaxBatch, cfg.Gather, minutes, whole)
+			}
 		}
 		for _, w := range c.play(mutant{plan: queue.Plan, verify: queue.Verify}, cfg) {
-			t.Errorf("%d slots of %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Probes, w)
+			t.Errorf("%d slots of %d, gather %d, probes %v: %s", cfg.Slots, cfg.MaxBatch, cfg.Gather, cfg.Probes, w)
 		}
 	}
 }
