@@ -307,6 +307,8 @@ func TestDailyRowGivesBuildsPerLandingWithoutBuildsDeletedBeforeTheyAnswered(t *
 		{"o/app", `,"builds_per_landing":null` + deleted("null", "3", "0"), "", "| Builds per landing | not measured |\n"},
 		{"o/app", deleted("0.5", "2", "3"), "", "| Builds per landing | 0.67; 0.5 with 2 builds and 3 probes deleted before they answered left out |\n"},
 		{"o/app", deleted("0.65", "0", "1"), "", "| Builds per landing | 0.67; 0.65 with 1 probe deleted before it answered left out |\n"},
+		{"o/app", deleted("0.6", "1", "1"), "", "| Builds per landing | 0.67; 0.6 with 1 build and 1 probe deleted before they answered left out |\n"},
+		{"o/app", `,"builds_per_landing":2.675` + deleted("1.675", "1", "0"), "", "| Builds per landing | 2.68; 1.68 with 1 build deleted before it answered left out |\n"},
 		{"basecamp/hey-native-apps", lone + deleted("0.5", "4", "0"), "", "| Builds per landing | 0.67; 0.62 with 15 lone pushes onto an idle queue left out (15 landings); 0.5 with 4 builds deleted before they answered left out |\n"},
 		{"o/app", "", beforeLive + deleted("0.25", "2", "0"), "| Builds per landing | 0.5; 0.25 with 2 builds deleted before they answered left out |\n"},
 	} {

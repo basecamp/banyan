@@ -117,7 +117,8 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 		errored      int
 		lone         = map[queue.SHA]bool{} // judged at the push that first sets a commit's push time
 		landedOn     = map[queue.SHA]int{}
-		unanswered   = map[queue.SHA]bool{} // deleted in the window before a verdict was read for it
+		unanswered   = map[queue.SHA]bool{} // deleted in the window before a verdict was read for it, where CI cancels it
+		timedOut     = map[queue.SHA]bool{} // read pending past its record's timeout, which the engine reads as an error
 	)
 	for _, rec := range recs {
 		trunks[rec.World.Trunk] = true
@@ -175,6 +176,11 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			if before[b.SHA] {
 				continue
 			}
+			if b.Verdict != queue.Pending && opts.contains(now) {
+				delete(unanswered, b.SHA)
+			} else if b.Verdict == queue.Pending && pastTimeout(rec, b.SHA, pushTimes[b.SHA]) {
+				timedOut[b.SHA] = true
+			}
 			if b.Verdict == queue.Pending || counted {
 				continue
 			}
@@ -216,7 +222,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			if before[a.SHA] || before[a.Build.SHA] {
 				continue
 			}
-			if _, read := answered[a.SHA]; a.Do == "delete" && !read && opts.contains(now) && !pastTimeout(rec, a.SHA, pushTimes[a.SHA]) {
+			if _, read := answered[a.SHA]; a.Do == "delete" && rec.Config.Cancels && !read && !timedOut[a.SHA] && opts.contains(now) && !pastTimeout(rec, a.SHA, pushTimes[a.SHA]) {
 				unanswered[a.SHA] = true
 			}
 			switch {
@@ -316,7 +322,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 	}
 	builds, hasProbe := 0.0, false
 	wholeBuilds, lonePushed, loneLanded := 0, 0, 0
-	gone, goneBuilds, goneProbes := 0.0, 0, 0
+	stayed, goneBuilds, goneProbes := 0.0, 0, 0
 	for _, sha := range slices.Sorted(maps.Keys(pushed)) {
 		b := pushed[sha]
 		if !opts.contains(pushTimes[sha]) {
@@ -330,8 +336,8 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 					probe = unit
 				}
 				builds += probe / unit
-				if unanswered[sha] {
-					gone += probe / unit
+				if !unanswered[sha] {
+					stayed += probe / unit
 				}
 			}
 			if unanswered[sha] {
@@ -341,8 +347,9 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			builds++
 			wholeBuilds++
 			if unanswered[sha] {
-				gone++
 				goneBuilds++
+			} else {
+				stayed++
 			}
 			if lone[sha] {
 				lonePushed++
@@ -468,7 +475,7 @@ func scoreLive(dir, clone string, opts liveOptions) (Score, window, liveRow, err
 			if landed > loneLanded {
 				row.BuildsPerLandingWithoutLone = number((builds - float64(lonePushed)) / float64(landed-loneLanded))
 			}
-			row.BuildsPerLandingWithoutDeleted = number((builds - gone) / float64(landed))
+			row.BuildsPerLandingWithoutDeleted = number(stayed / float64(landed))
 		}
 	}
 	row.LonePushesOntoAnIdleQueue, row.LandingsOfLonePushes = lonePushed, loneLanded
