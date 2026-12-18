@@ -155,7 +155,9 @@ const MoreThreadsWait = "it has more review threads than the queue reads"
 
 func HeldWait(label string) string { return "it is labelled " + label }
 
-func ThreadsWait(unresolved int) string { return strconv.Itoa(unresolved) + " review threads are unresolved" }
+func ThreadsWait(unresolved int) string {
+	return strconv.Itoa(unresolved) + " review threads are unresolved"
+}
 
 // World is everything a tick reads.
 type World struct {
