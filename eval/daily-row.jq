@@ -26,13 +26,17 @@ def first_held_row:
     else "| The \(.queue_added_over_30) held over 30 min | \([$held, ["waited over 30 min for any candidate", "after their first candidate failed", "after it was dropped while building", "after their first candidate passed and could not land", "landed by a later candidate while the first still built or had just passed", "other"]] | transpose | map(select(.[0] > 0) | "\(.[0]) \(.[1])") | join(", ")) |" end;
 def lone_left_out: "\(.lone_pushes_onto_an_idle_queue) lone push\(if .lone_pushes_onto_an_idle_queue == 1 then "" else "es" end) onto an idle queue";
 def lone_landings: "\(.landings_of_lone_pushes) landing\(if .landings_of_lone_pushes == 1 then "" else "s" end)";
+def deleted_left_out:
+  (.builds_deleted_before_they_answered // 0) as $b | (.probes_deleted_before_they_answered // 0) as $p
+  | if .builds_per_landing_without_builds_deleted_before_they_answered == null or $b + $p == 0 then ""
+    else "; \(.builds_per_landing_without_builds_deleted_before_they_answered | n2) with \([(if $b > 0 then "\($b) build\(if $b == 1 then "" else "s" end)" else empty end), (if $p > 0 then "\($p) probe\(if $p == 1 then "" else "s" end)" else empty end)] | join(" and ")) deleted before \(if $b + $p == 1 then "it" else "they" end) answered left out" end;
 def over($target): if . > $target and (. * 100 | round / 100) <= $target then (. * 1000 | ceil / 1000 | tostring) else n2 end;
 def builds_row($batched):
   "| Builds per landing | \(.builds_per_landing | n2)\(if $batched == null then ""
     elif .builds_per_landing == null then (if (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; \(lone_left_out) (\(lone_landings))" else "" end)
     elif .builds_per_landing_without_lone_pushes != null then "; \(.builds_per_landing_without_lone_pushes | over($batched)) with \(lone_left_out) left out (\(lone_landings))"
     elif (.lone_pushes_onto_an_idle_queue // 0) > 0 then "; no landing is left once the \(lone_left_out) (\(lone_landings)) \(if .lone_pushes_onto_an_idle_queue == 1 then "is" else "are" end) left out"
-    else "" end) |";
+    else "" end)\(deleted_left_out) |";
 def gap_row: "| Longest wait of a ready head with no landing | \(if .ready_gaps == null then "not measured" elif .longest_ready_gap_minutes == null then "none" else "\(.longest_ready_gap_minutes | n1) min, \(.longest_ready_gap_from | hm) to \(.longest_ready_gap_to | hm)" end) |";
 def red_row: "| Red candidates | \(if .red_candidates == null then "not measured" elif .red_candidates == 0 then "none" else "\(.red_candidates), holding \(.red_pull_requests | n1) pull requests; " + (if (.red_read_n // 0) > 0 then "failed job seen to read red \(.red_read_median_minutes | n1) min at the median over \(.red_read_n)" else "no failed job's time was recorded" end) end) |";
 def batched_target($repo): if $repo == "basecamp/hey-native-apps" then 0.6 else null end;
