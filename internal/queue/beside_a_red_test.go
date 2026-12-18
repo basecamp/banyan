@@ -385,8 +385,8 @@ func TestABreakerIsTakenOutWhenItsFirstFairTestEnds(t *testing.T) {
 				good = append(good, 6, 7, 8, 9)
 			}
 			s.run(150)
-			if at, ok := s.out[3]; !ok || at > 20 {
-				t.Errorf("#3 is taken out at %dm (out: %v), not by 20m when its first fair test ends", at, ok)
+			if at, ok := s.out[3]; !ok || at != 20 {
+				t.Errorf("#3 is taken out at %dm (out: %v), not at 20m when its first fair test ends", at, ok)
 			}
 			if others := slices.Collect(maps.Keys(s.out)); len(others) > 1 || (len(others) == 1 && others[0] != 3) {
 				t.Errorf("taken out: %v", s.out)
